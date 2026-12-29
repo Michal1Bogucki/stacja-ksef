@@ -691,6 +691,15 @@ bool Vault::load(MasterCertificate *cert, QVector<KsefAccount> *accounts, QVecto
                 line.vatRate = lo.value("vatRate").toString();
                 inv.lines.push_back(line);
             }
+            for (const QJsonValue &nv : o.value("additionalNotes").toArray()) {
+                const QJsonObject no = nv.toObject();
+                AdditionalNote note;
+                note.lineNumber = no.value("lineNumber").toInt();
+                note.key = no.value("key").toString();
+                note.value = no.value("value").toString();
+                if (!note.key.isEmpty() || !note.value.isEmpty())
+                    inv.additionalNotes.push_back(note);
+            }
             invoices->push_back(inv);
         }
     }
@@ -771,6 +780,15 @@ bool Vault::save(const MasterCertificate &cert, const QVector<KsefAccount> &acco
             linesArr.append(lo);
         }
         o["lines"] = linesArr;
+        QJsonArray notesArr;
+        for (const AdditionalNote &n : inv.additionalNotes) {
+            QJsonObject no;
+            no["lineNumber"] = n.lineNumber;
+            no["key"] = n.key;
+            no["value"] = n.value;
+            notesArr.append(no);
+        }
+        o["additionalNotes"] = notesArr;
         invArr.append(o);
     }
 

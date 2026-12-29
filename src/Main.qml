@@ -422,34 +422,6 @@ ApplicationWindow {
                             }
                         }
 
-                        // "All Properties" Overview Selector
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 40
-                            radius: Math.min(4, theme.radius)
-                            color: backend.selectedAccountId === "" ? theme.colors.selection : "transparent"
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                Label {
-                                    text: qsTr("All properties")
-                                    font.bold: backend.selectedAccountId === ""
-                                    Layout.fillWidth: true
-                                }
-                                Label {
-                                    text: backend.totalInvoices
-                                    font.pixelSize: 12
-                                    opacity: 0.8
-                                }
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: backend.selectedAccountId = ""
-                            }
-                        }
-
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
@@ -491,6 +463,61 @@ ApplicationWindow {
                             placeholderText: qsTr("Search properties or NIP...")
                             text: backend.accountSearchQuery
                             onTextChanged: backend.accountSearchQuery = text
+                        }
+
+                        // Pinned "All" ("Wszystko") position merging every managed entity
+                        Rectangle {
+                            id: allEntitiesItem
+                            objectName: "allEntitiesItem"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 54
+                            radius: Math.min(4, theme.radius)
+                            color: backend.selectedAccountId === "" ? theme.colors.selection : theme.background
+                            border.color: backend.selectedAccountId === "" ? theme.accent : (theme.colors.selection || "#444")
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 12
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.preferredWidth: 8
+                                    Layout.preferredHeight: 8
+                                    radius: 4
+                                    color: theme.accent
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Label {
+                                        text: qsTr("All")
+                                        font.pixelSize: 13
+                                        font.bold: true
+                                    }
+                                    Label {
+                                        text: qsTr("All properties (%1)").arg(backend.totalAccounts)
+                                        font.pixelSize: 11
+                                        opacity: 0.72
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                Label {
+                                    text: backend.totalInvoices
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                    color: backend.selectedAccountId === "" ? theme.accent : theme.foreground
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.selectedAccountId = ""
+                            }
                         }
 
                         ListView {
@@ -922,6 +949,15 @@ ApplicationWindow {
                             Item { Layout.fillWidth: true }
 
                             Button {
+                                visible: !(backend.selectedInvoice.rawXml || "").length
+                                enabled: !backend.loadingInvoiceXml
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                text: backend.loadingInvoiceXml ? qsTr("Loading XML...") : qsTr("Fetch XML")
+                                onClicked: backend.fetchSelectedInvoiceXml()
+                            }
+
+                            Button {
                                 objectName: "printButton"
                                 flat: true
                                 Material.roundedScale: theme.radius
@@ -1057,7 +1093,13 @@ ApplicationWindow {
                                         }
 
                                         // Line Items
-                                        Label { text: qsTr("Line items"); font.bold: true; font.pixelSize: 13 }
+                                        Label {
+                                            text: backend.loadingInvoiceXml
+                                                  ? qsTr("Downloading full invoice XML from KSeF...")
+                                                  : qsTr("Line items")
+                                            font.bold: true
+                                            font.pixelSize: 13
+                                        }
 
                                         Repeater {
                                             model: backend.selectedInvoice.lines || []
@@ -1132,6 +1174,48 @@ ApplicationWindow {
                                                         font.bold: true
                                                         font.pixelSize: 15
                                                         color: theme.accent
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Additional Descriptions (<DodatkowyOpis>)
+                                        Label {
+                                            visible: (backend.selectedInvoice.additionalNotes || []).length > 0
+                                            text: qsTr("Additional information")
+                                            font.bold: true
+                                            font.pixelSize: 13
+                                        }
+
+                                        Repeater {
+                                            model: backend.selectedInvoice.additionalNotes || []
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                Layout.fillWidth: true
+                                                implicitHeight: noteCol.implicitHeight + 16
+                                                radius: Math.min(4, theme.radius)
+                                                color: theme.colors.lighter_background || theme.background
+
+                                                ColumnLayout {
+                                                    id: noteCol
+                                                    anchors.fill: parent
+                                                    anchors.margins: 8
+                                                    spacing: 2
+
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: modelData.lineNumber > 0
+                                                              ? modelData.key + " (#" + modelData.lineNumber + ")"
+                                                              : modelData.key
+                                                        font.bold: true
+                                                        font.pixelSize: 11
+                                                        opacity: 0.75
+                                                    }
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: modelData.value
+                                                        wrapMode: Text.Wrap
+                                                        font.pixelSize: 12
                                                     }
                                                 }
                                             }
@@ -1762,7 +1846,7 @@ ApplicationWindow {
                             font.pixelSize: 11
                             font.bold: true
                             color: theme.colors.yellow || "#eab308"
-                            text: qsTr("BETA software (v0.1.0-beta.6) — please test in Demo mode before production use.")
+                            text: qsTr("BETA software (v0.1.0-beta.7) — please test in Demo mode before production use.")
                         }
 
                         RowLayout {

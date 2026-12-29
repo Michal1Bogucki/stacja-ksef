@@ -291,37 +291,74 @@ void KsefClient::syncAccount(const KsefAccount &account, const MasterCertificate
         return;
     }
 
-    const QString base = baseUrlForEnvironment(account.environment);
-    if (base.isEmpty()) {
-        emit accountSyncFailed(account.id, QStringLiteral("Unsupported environment: ") + account.environment);
+    ensureAuthenticated(
+        account, masterCert, decryptedSecret, decryptedKeyPassphrase,
+        [this, account](const QString &accessToken) {
+            queryInvoices(account, accessToken);
+        },
+        [this, account](const QString &error) {
+            emit accountSyncFailed(account.id, error);
+        });
+}
+
+void KsefClient::fetchInvoiceXml(const KsefAccount &account, const MasterCertificate &masterCert,
+                                 const QString &decryptedSecret, const QString &decryptedKeyPassphrase,
+                                 const QString &ksefNumber) {
+    if (account.environment == QStringLiteral("demo") || ksefNumber.isEmpty())
+        return;
+
+    ensureAuthenticated(
+        account, masterCert, decryptedSecret, decryptedKeyPassphrase,
+        [this, account, ksefNumber](const QString &accessToken) {
+            downloadInvoiceXmlWithToken(account, accessToken, ksefNumber);
+        },
+        [this, account, ksefNumber](const QString &error) {
+            emit invoiceXmlFailed(account.id, ksefNumber, error);
+        });
+}
+
+void KsefClient::ensureAuthenticated(const KsefAccount &account, const MasterCertificate &masterCert,
+                                     const QString &decryptedSecret, const QString &decryptedKeyPassphrase,
+                                     std::function<void(const QString &)> onToken,
+                                     std::function<void(const QString &)> onError) {
+    const auto it = m_tokens.constFind(account.id);
+    if (it != m_tokens.constEnd() && !it->accessToken.isEmpty()
+        && it->expiresAt > QDateTime::currentDateTimeUtc().addSecs(60)) {
+        onToken(it->accessToken);
         return;
     }
 
-    // Step 1: POST /api/v2/auth/challenge
+    const QString base = baseUrlForEnvironment(account.environment);
+    if (base.isEmpty()) {
+        onError(QStringLiteral("Unsupported environment: ") + account.environment);
+        return;
+    }
+
+    // Step 1: POST /v2/auth/challenge
     QNetworkRequest req(QUrl(base + QStringLiteral("/auth/challenge")));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setRawHeader("X-Error-Format", "problem-details");
 
     QNetworkReply *reply = m_network.post(req, QByteArrayLiteral("{}"));
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, account, masterCert, decryptedSecret, decryptedKeyPassphrase] {
+            [this, reply, account, masterCert, decryptedSecret, decryptedKeyPassphrase, onToken, onError] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
-            emit accountSyncFailed(account.id, extractKsefError(reply));
+            onError(extractKsefError(reply));
             return;
         }
         const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
         const QString challenge = obj.value("challenge").toString();
         const QString timestamp = obj.value("timestamp").toString();
         if (challenge.isEmpty()) {
-            emit accountSyncFailed(account.id, QStringLiteral("KSeF challenge missing in response"));
+            onError(QStringLiteral("KSeF challenge missing in response"));
             return;
         }
 
         if (account.authMode == QStringLiteral("master_cert"))
-            authenticateWithXades(account, masterCert, decryptedSecret, decryptedKeyPassphrase, challenge);
+            authenticateWithXades(account, masterCert, decryptedSecret, decryptedKeyPassphrase, challenge, onToken, onError);
         else
-            authenticateWithToken(account, decryptedSecret, challenge, timestamp);
+            authenticateWithToken(account, decryptedSecret, challenge, timestamp, onToken, onError);
     });
 }
 
@@ -523,9 +560,11 @@ void KsefClient::checkForUpdates(const QString &currentVersion) {
 
 void KsefClient::authenticateWithXades(const KsefAccount &account, const MasterCertificate &masterCert,
                                        const QString &decryptedKeyPem, const QString &decryptedKeyPassphrase,
-                                       const QString &challenge) {
+                                       const QString &challenge,
+                                       std::function<void(const QString &)> onToken,
+                                       std::function<void(const QString &)> onError) {
     if (!masterCert.configured || masterCert.certPem.isEmpty() || decryptedKeyPem.isEmpty()) {
-        emit accountSyncFailed(account.id, QStringLiteral("Master Certificate Type 1 is not configured"));
+        onError(QStringLiteral("Master Certificate Type 1 is not configured"));
         return;
     }
 
@@ -534,7 +573,7 @@ void KsefClient::authenticateWithXades(const KsefAccount &account, const MasterC
         challenge, account.nip, masterCert.certPem.toUtf8(), decryptedKeyPem.toUtf8(),
         decryptedKeyPassphrase, &signError);
     if (signedXml.isEmpty()) {
-        emit accountSyncFailed(account.id, signError);
+        onError(signError);
         return;
     }
 
@@ -544,40 +583,41 @@ void KsefClient::authenticateWithXades(const KsefAccount &account, const MasterC
     req.setRawHeader("X-Error-Format", "problem-details");
 
     QNetworkReply *reply = m_network.post(req, signedXml);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, account] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, account, onToken, onError] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
-            emit accountSyncFailed(account.id, extractKsefError(reply));
+            onError(extractKsefError(reply));
             return;
         }
         const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
         const QString ref = obj.value("referenceNumber").toString();
         const QString authToken = obj.value("authenticationToken").toObject().value("token").toString();
         if (ref.isEmpty() || authToken.isEmpty()) {
-            emit accountSyncFailed(account.id, QStringLiteral("Invalid XAdES authentication response"));
+            onError(QStringLiteral("Invalid XAdES authentication response"));
             return;
         }
-        pollAuthAndRedeem(account, ref, authToken, 0);
+        pollAuthAndRedeem(account, ref, authToken, 0, onToken, onError);
     });
 }
 
 void KsefClient::authenticateWithToken(const KsefAccount &account, const QString &decryptedToken,
-                                       const QString &challenge, const QString &timestamp) {
+                                       const QString &challenge, const QString &timestamp,
+                                       std::function<void(const QString &)> onToken,
+                                       std::function<void(const QString &)> onError) {
     if (decryptedToken.isEmpty()) {
-        emit accountSyncFailed(account.id, QStringLiteral("KSeF token is missing for this account"));
+        onError(QStringLiteral("KSeF token is missing for this account"));
         return;
     }
 
     const QString base = baseUrlForEnvironment(account.environment);
-    // Fetch KSeF public key certificate for RSA-OAEP token encryption.
     QNetworkRequest keyReq(QUrl(base + QStringLiteral("/security/public-key-certificates")));
     keyReq.setRawHeader("X-Error-Format", "problem-details");
     QNetworkReply *keyReply = m_network.get(keyReq);
     connect(keyReply, &QNetworkReply::finished, this,
-            [this, keyReply, account, decryptedToken, challenge, timestamp, base] {
+            [this, keyReply, account, decryptedToken, challenge, timestamp, base, onToken, onError] {
         keyReply->deleteLater();
         if (keyReply->error() != QNetworkReply::NoError) {
-            emit accountSyncFailed(account.id, keyReply->errorString());
+            onError(extractKsefError(keyReply));
             return;
         }
         const QJsonArray certs = QJsonDocument::fromJson(keyReply->readAll()).array();
@@ -591,7 +631,7 @@ void KsefClient::authenticateWithToken(const KsefAccount &account, const QString
             }
         }
         if (pubPem.isEmpty()) {
-            emit accountSyncFailed(account.id, QStringLiteral("No KSeF public key returned"));
+            onError(QStringLiteral("No KSeF public key returned"));
             return;
         }
 
@@ -599,7 +639,7 @@ void KsefClient::authenticateWithToken(const KsefAccount &account, const QString
         QString encErr;
         const QString encryptedToken = Vault::encryptRsaOaepSha256(tokenPayload, pubPem, &encErr);
         if (encryptedToken.isEmpty()) {
-            emit accountSyncFailed(account.id, encErr);
+            onError(encErr);
             return;
         }
 
@@ -613,28 +653,30 @@ void KsefClient::authenticateWithToken(const KsefAccount &account, const QString
         req.setRawHeader("X-Error-Format", "problem-details");
 
         QNetworkReply *reply = m_network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-        connect(reply, &QNetworkReply::finished, this, [this, reply, account] {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, account, onToken, onError] {
             reply->deleteLater();
             if (reply->error() != QNetworkReply::NoError) {
-                emit accountSyncFailed(account.id, reply->errorString());
+                onError(extractKsefError(reply));
                 return;
             }
             const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
             const QString ref = obj.value("referenceNumber").toString();
             const QString authToken = obj.value("authenticationToken").toObject().value("token").toString();
             if (ref.isEmpty() || authToken.isEmpty()) {
-                emit accountSyncFailed(account.id, QStringLiteral("Invalid KSeF token auth response"));
+                onError(QStringLiteral("Invalid KSeF token auth response"));
                 return;
             }
-            pollAuthAndRedeem(account, ref, authToken, 0);
+            pollAuthAndRedeem(account, ref, authToken, 0, onToken, onError);
         });
     });
 }
 
 void KsefClient::pollAuthAndRedeem(const KsefAccount &account, const QString &referenceNumber,
-                                   const QString &authToken, int attempt) {
+                                   const QString &authToken, int attempt,
+                                   std::function<void(const QString &)> onToken,
+                                   std::function<void(const QString &)> onError) {
     if (attempt > 10) {
-        emit accountSyncFailed(account.id, QStringLiteral("Authentication timed out"));
+        onError(QStringLiteral("Authentication timed out"));
         return;
     }
     const QString base = baseUrlForEnvironment(account.environment);
@@ -643,23 +685,24 @@ void KsefClient::pollAuthAndRedeem(const KsefAccount &account, const QString &re
     req.setRawHeader("X-Error-Format", "problem-details");
 
     QNetworkReply *reply = m_network.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, account, referenceNumber, authToken, attempt, base] {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, account, referenceNumber, authToken, attempt, base, onToken, onError] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
-            emit accountSyncFailed(account.id, reply->errorString());
+            onError(extractKsefError(reply));
             return;
         }
         const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
         const int code = obj.value("status").toObject().value("code").toInt();
         if (code == 100) {
-            QTimer::singleShot(500, this, [this, account, referenceNumber, authToken, attempt] {
-                pollAuthAndRedeem(account, referenceNumber, authToken, attempt + 1);
+            QTimer::singleShot(500, this, [this, account, referenceNumber, authToken, attempt, onToken, onError] {
+                pollAuthAndRedeem(account, referenceNumber, authToken, attempt + 1, onToken, onError);
             });
             return;
         }
         if (code != 200) {
-            emit accountSyncFailed(account.id, obj.value("status").toObject().value("description").toString(
-                                                   QStringLiteral("Authentication rejected")));
+            onError(obj.value("status").toObject().value("description").toString(
+                QStringLiteral("Authentication rejected")));
             return;
         }
 
@@ -667,68 +710,127 @@ void KsefClient::pollAuthAndRedeem(const KsefAccount &account, const QString &re
         redeemReq.setRawHeader("Authorization", ("Bearer " + authToken).toUtf8());
         redeemReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         QNetworkReply *redeemReply = m_network.post(redeemReq, QByteArrayLiteral("{}"));
-        connect(redeemReply, &QNetworkReply::finished, this, [this, redeemReply, account] {
+        connect(redeemReply, &QNetworkReply::finished, this, [this, redeemReply, account, onToken, onError] {
             redeemReply->deleteLater();
             if (redeemReply->error() != QNetworkReply::NoError) {
-                emit accountSyncFailed(account.id, redeemReply->errorString());
+                onError(extractKsefError(redeemReply));
                 return;
             }
             const QJsonObject tokens = QJsonDocument::fromJson(redeemReply->readAll()).object();
-            const QString accessToken = tokens.value("accessToken").toObject().value("token").toString();
+            const QJsonObject accessObj = tokens.value("accessToken").toObject();
+            const QString accessToken = accessObj.value("token").toString();
             if (accessToken.isEmpty()) {
-                emit accountSyncFailed(account.id, QStringLiteral("Missing JWT accessToken"));
+                onError(QStringLiteral("Missing JWT accessToken"));
                 return;
             }
-            queryInvoices(account, accessToken);
+            QDateTime expires = QDateTime::fromString(accessObj.value("validUntil").toString(), Qt::ISODate);
+            if (!expires.isValid())
+                expires = QDateTime::currentDateTimeUtc().addSecs(600);
+            m_tokens.insert(account.id, {accessToken, expires});
+            onToken(accessToken);
         });
     });
 }
 
 void KsefClient::queryInvoices(const KsefAccount &account, const QString &accessToken) {
     const QString base = baseUrlForEnvironment(account.environment);
-    QJsonObject body;
-    body["subjectType"] = QStringLiteral("Subject2");
-    body["dateRange"] = QJsonObject{
+    const QJsonObject dateRange{
         {"dateType", "PermanentStorage"},
-        {"from", QDateTime::currentDateTimeUtc().addDays(-30).toString(Qt::ISODate)},
+        {"from", QDateTime::currentDateTimeUtc().addDays(-90).toString(Qt::ISODate)},
         {"to", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
     };
 
+    auto parseList = [](const QByteArray &data, const KsefAccount &acc, const QString &direction,
+                        QVector<KsefInvoice> *out) {
+        const QJsonArray list = QJsonDocument::fromJson(data).object().value("invoices").toArray();
+        for (const QJsonValue &v : list) {
+            const QJsonObject o = v.toObject();
+            KsefInvoice inv;
+            inv.ksefNumber = o.value("ksefNumber").toString();
+            inv.accountId = acc.id;
+            inv.accountName = acc.name;
+            inv.accountNip = acc.nip;
+            inv.invoiceNumber = o.value("invoiceNumber").toString();
+            inv.issueDate = o.value("issueDate").toString().left(10);
+            const QJsonObject seller = o.value("seller").toObject();
+            const QJsonObject buyer = o.value("buyer").toObject();
+            inv.sellerName = seller.value("name").toString();
+            inv.sellerNip = seller.value("nip").toString(seller.value("identifier").toObject().value("value").toString());
+            inv.buyerName = buyer.value("name").toString();
+            inv.buyerNip = buyer.value("nip").toString(buyer.value("identifier").toObject().value("value").toString());
+            if (inv.buyerName.isEmpty())
+                inv.buyerName = (direction == QStringLiteral("cost")) ? acc.name : QString();
+            if (inv.buyerNip.isEmpty())
+                inv.buyerNip = (direction == QStringLiteral("cost")) ? acc.nip : QString();
+            inv.netAmount = o.value("netAmount").toDouble();
+            inv.vatAmount = o.value("vatAmount").toDouble();
+            inv.grossAmount = o.value("grossAmount").toDouble();
+            inv.currency = o.value("currency").toString("PLN");
+            inv.upoTimestamp = o.value("invoicingDate").toString(o.value("permanentStorageDate").toString());
+            inv.upoHash = o.value("invoiceHash").toString();
+            inv.direction = direction;
+            inv.status = QStringLiteral("new");
+            if (!inv.ksefNumber.isEmpty())
+                out->push_back(inv);
+        }
+    };
+
+    // Query Subject2 (cost invoices) first, then Subject1 (sales invoices).
+    QJsonObject costBody{{"subjectType", "Subject2"}, {"dateRange", dateRange}};
     QNetworkRequest req(QUrl(base + QStringLiteral("/invoices/query/metadata?pageSize=250&pageOffset=0")));
     req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setRawHeader("X-Error-Format", "problem-details");
 
-    QNetworkReply *reply = m_network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, account] {
+    QNetworkReply *reply = m_network.post(req, QJsonDocument(costBody).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, account, accessToken, base, dateRange, parseList] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
-            emit accountSyncFailed(account.id, reply->errorString());
+            emit accountSyncFailed(account.id, extractKsefError(reply));
             return;
         }
-        const QJsonArray list = QJsonDocument::fromJson(reply->readAll()).object().value("invoices").toArray();
         QVector<KsefInvoice> fetched;
-        for (const QJsonValue &v : list) {
-            const QJsonObject o = v.toObject();
-            KsefInvoice inv;
-            inv.ksefNumber = o.value("ksefNumber").toString();
-            inv.accountId = account.id;
-            inv.accountName = account.name;
-            inv.accountNip = account.nip;
-            inv.invoiceNumber = o.value("invoiceNumber").toString();
-            inv.issueDate = o.value("issueDate").toString();
-            inv.sellerName = o.value("seller").toObject().value("name").toString();
-            inv.sellerNip = o.value("seller").toObject().value("nip").toString();
-            inv.buyerName = account.name;
-            inv.buyerNip = account.nip;
-            inv.netAmount = o.value("netAmount").toDouble();
-            inv.vatAmount = o.value("vatAmount").toDouble();
-            inv.grossAmount = o.value("grossAmount").toDouble();
-            inv.currency = o.value("currency").toString("PLN");
-            inv.direction = QStringLiteral("cost");
-            inv.status = QStringLiteral("new");
-            fetched.push_back(inv);
+        parseList(reply->readAll(), account, QStringLiteral("cost"), &fetched);
+
+        QJsonObject salesBody{{"subjectType", "Subject1"}, {"dateRange", dateRange}};
+        QNetworkRequest sReq(QUrl(base + QStringLiteral("/invoices/query/metadata?pageSize=250&pageOffset=0")));
+        sReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+        sReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        sReq.setRawHeader("X-Error-Format", "problem-details");
+
+        QNetworkReply *sReply = m_network.post(sReq, QJsonDocument(salesBody).toJson(QJsonDocument::Compact));
+        connect(sReply, &QNetworkReply::finished, this, [this, sReply, account, fetched, parseList]() mutable {
+            sReply->deleteLater();
+            if (sReply->error() == QNetworkReply::NoError)
+                parseList(sReply->readAll(), account, QStringLiteral("sales"), &fetched);
+            emit accountSynced(account.id, fetched, QStringLiteral("OK (KSeF 2.0 API)"));
+        });
+    });
+}
+
+void KsefClient::downloadInvoiceXmlWithToken(const KsefAccount &account, const QString &accessToken,
+                                             const QString &ksefNumber) {
+    const QString base = baseUrlForEnvironment(account.environment);
+    QNetworkRequest req(QUrl(base + QStringLiteral("/invoices/ksef/") + ksefNumber));
+    req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+    req.setRawHeader("Accept", "application/xml");
+    req.setRawHeader("X-Error-Format", "problem-details");
+
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, account, ksefNumber] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            // Invalidate cached token on 401 so next retry re-authenticates cleanly.
+            if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 401)
+                m_tokens.remove(account.id);
+            emit invoiceXmlFailed(account.id, ksefNumber, extractKsefError(reply));
+            return;
         }
-        emit accountSynced(account.id, fetched, QStringLiteral("OK (KSeF 2.0 API)"));
+        const QString xml = QString::fromUtf8(reply->readAll());
+        if (xml.trimmed().isEmpty()) {
+            emit invoiceXmlFailed(account.id, ksefNumber, QStringLiteral("Empty invoice XML returned by KSeF"));
+            return;
+        }
+        emit invoiceXmlFetched(account.id, ksefNumber, xml);
     });
 }

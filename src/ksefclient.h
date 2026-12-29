@@ -1,8 +1,11 @@
 #pragma once
 
+#include <QDateTime>
+#include <QHash>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QVector>
+#include <functional>
 
 #include "vault.h"
 
@@ -25,6 +28,12 @@ public:
     void syncAccount(const KsefAccount &account, const MasterCertificate &masterCert,
                      const QString &decryptedSecret, const QString &decryptedKeyPassphrase = {});
 
+    // Downloads the full FA(2)/FA(3) XML of a single invoice by KSeF number,
+    // reusing a cached JWT session token when available.
+    void fetchInvoiceXml(const KsefAccount &account, const MasterCertificate &masterCert,
+                         const QString &decryptedSecret, const QString &decryptedKeyPassphrase,
+                         const QString &ksefNumber);
+
     // Authenticates with the Master Certificate in the property manager's own
     // NIP context and queries KSeF 2.0 for all NIPs that granted InvoiceRead/Write.
     void discoverAuthorizedNips(const QString &environment, const MasterCertificate &masterCert,
@@ -36,23 +45,43 @@ public:
 signals:
     void accountSynced(const QString &accountId, const QVector<KsefInvoice> &invoices, const QString &summary);
     void accountSyncFailed(const QString &accountId, const QString &error);
+    void invoiceXmlFetched(const QString &accountId, const QString &ksefNumber, const QString &rawXml);
+    void invoiceXmlFailed(const QString &accountId, const QString &ksefNumber, const QString &error);
     void authorizedNipsDiscovered(const QString &environment, const QVector<KsefAccount> &accounts);
     void discoveryFailed(const QString &error);
     void updateCheckCompleted(bool updateAvailable, const QString &latestVersion,
                               const QString &downloadUrl, const QString &error);
 
 private:
+    struct CachedToken {
+        QString accessToken;
+        QDateTime expiresAt;
+    };
+
+    void ensureAuthenticated(const KsefAccount &account, const MasterCertificate &masterCert,
+                             const QString &decryptedSecret, const QString &decryptedKeyPassphrase,
+                             std::function<void(const QString &)> onToken,
+                             std::function<void(const QString &)> onError);
     void authenticateWithXades(const KsefAccount &account, const MasterCertificate &masterCert,
                                const QString &decryptedKeyPem, const QString &decryptedKeyPassphrase,
-                               const QString &challenge);
+                               const QString &challenge,
+                               std::function<void(const QString &)> onToken,
+                               std::function<void(const QString &)> onError);
     void authenticateWithToken(const KsefAccount &account, const QString &decryptedToken,
-                               const QString &challenge, const QString &timestamp);
+                               const QString &challenge, const QString &timestamp,
+                               std::function<void(const QString &)> onToken,
+                               std::function<void(const QString &)> onError);
     void pollAuthAndRedeem(const KsefAccount &account, const QString &referenceNumber,
-                           const QString &authToken, int attempt);
+                           const QString &authToken, int attempt,
+                           std::function<void(const QString &)> onToken,
+                           std::function<void(const QString &)> onError);
     void queryInvoices(const KsefAccount &account, const QString &accessToken);
+    void downloadInvoiceXmlWithToken(const KsefAccount &account, const QString &accessToken,
+                                     const QString &ksefNumber);
     void pollDiscoveryAuthAndQuery(const QString &environment, const QString &referenceNumber,
                                    const QString &authToken, int attempt);
     void queryGrantedNips(const QString &environment, const QString &accessToken);
 
     QNetworkAccessManager m_network;
+    QHash<QString, CachedToken> m_tokens;
 };

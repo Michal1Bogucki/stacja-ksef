@@ -21,7 +21,7 @@ BEGIN
             VALUE "InternalName",     "ksefstation"
             VALUE "OriginalFilename", "ksefstation.exe"
             VALUE "ProductName",      "Stacja KSeF (BETA)"
-            VALUE "ProductVersion",   "0.1.0-beta.6"
+            VALUE "ProductVersion",   "0.1.0-beta.7"
         END
     END
     BLOCK "VarFileInfo"

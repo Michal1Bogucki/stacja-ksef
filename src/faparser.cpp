@@ -22,14 +22,19 @@ bool FaParser::parseFaXml(const QString &xml, KsefInvoice *out, QString *error) 
     QXmlStreamReader reader(xml);
     QStringList stack;
     InvoiceLine currentLine;
+    AdditionalNote currentNote;
     bool inPodmiot1 = false;
     bool inPodmiot2 = false;
     bool inFaWiersz = false;
+    bool inDodatkowyOpis = false;
+    bool inTerminOpis = false;
     bool foundFaktura = false;
     double netSum = 0.0;
     double vatSum = 0.0;
+    QString terminOpisParts;
 
     out->lines.clear();
+    out->additionalNotes.clear();
 
     while (!reader.atEnd()) {
         const auto token = reader.readNext();
@@ -45,6 +50,12 @@ bool FaParser::parseFaXml(const QString &xml, KsefInvoice *out, QString *error) 
             else if (tag == QStringLiteral("FaWiersz")) {
                 inFaWiersz = true;
                 currentLine = InvoiceLine{};
+            } else if (tag == QStringLiteral("DodatkowyOpis")) {
+                inDodatkowyOpis = true;
+                currentNote = AdditionalNote{};
+            } else if (tag == QStringLiteral("TerminOpis")) {
+                inTerminOpis = true;
+                terminOpisParts.clear();
             }
         } else if (token == QXmlStreamReader::Characters && !reader.isWhitespace()) {
             const QString text = reader.text().toString().trimmed();
@@ -69,12 +80,23 @@ bool FaParser::parseFaXml(const QString &xml, KsefInvoice *out, QString *error) 
                     currentLine.unit = text;
                 else if (tag == QStringLiteral("P_8B"))
                     currentLine.quantity = text.toDouble();
-                else if (tag == QStringLiteral("P_9A"))
+                else if (tag == QStringLiteral("P_9A") || (tag == QStringLiteral("P_9B") && currentLine.unitNetPrice == 0.0))
                     currentLine.unitNetPrice = text.toDouble();
-                else if (tag == QStringLiteral("P_11"))
+                else if (tag == QStringLiteral("P_11") || (tag == QStringLiteral("P_11A") && currentLine.netAmount == 0.0))
                     currentLine.netAmount = text.toDouble();
                 else if (tag == QStringLiteral("P_12"))
                     currentLine.vatRate = text;
+            } else if (inDodatkowyOpis) {
+                if (tag == QStringLiteral("NrWiersza"))
+                    currentNote.lineNumber = text.toInt();
+                else if (tag == QStringLiteral("Klucz"))
+                    currentNote.key = text;
+                else if (tag == QStringLiteral("Wartosc"))
+                    currentNote.value = text;
+            } else if (inTerminOpis) {
+                if (!terminOpisParts.isEmpty())
+                    terminOpisParts += QStringLiteral(" ");
+                terminOpisParts += text;
             } else {
                 if (tag == QStringLiteral("KodWaluty"))
                     out->currency = text;
@@ -102,6 +124,14 @@ bool FaParser::parseFaXml(const QString &xml, KsefInvoice *out, QString *error) 
             else if (tag == QStringLiteral("FaWiersz")) {
                 inFaWiersz = false;
                 out->lines.push_back(currentLine);
+            } else if (tag == QStringLiteral("DodatkowyOpis")) {
+                inDodatkowyOpis = false;
+                if (!currentNote.key.isEmpty() || !currentNote.value.isEmpty())
+                    out->additionalNotes.push_back(currentNote);
+            } else if (tag == QStringLiteral("TerminOpis")) {
+                inTerminOpis = false;
+                if (out->dueDate.isEmpty() && !terminOpisParts.isEmpty())
+                    out->dueDate = terminOpisParts;
             }
             if (!stack.isEmpty())
                 stack.pop_back();
@@ -200,6 +230,29 @@ QString FaParser::renderInvoiceHtml(const KsefInvoice &inv, const QString &langu
             .arg(l.vatRate.toHtmlEscaped());
     }
 
+    // Extract DodatkowyOpis from rawXml if this cached invoice predates note storage.
+    QVector<AdditionalNote> notes = inv.additionalNotes;
+    if (notes.isEmpty() && !inv.rawXml.isEmpty()) {
+        KsefInvoice tmp;
+        if (parseFaXml(inv.rawXml, &tmp))
+            notes = tmp.additionalNotes;
+    }
+
+    QString notesHtml;
+    if (!notes.isEmpty()) {
+        const QString lblNotes = pl ? QStringLiteral("Dodatkowy opis") : QStringLiteral("Additional information");
+        const QString lblRow = pl ? QStringLiteral("Poz.") : QStringLiteral("Row");
+        notesHtml += QStringLiteral("<div class=\"box\" style=\"margin-top:20px\"><h2>%1</h2><table><tbody>").arg(lblNotes);
+        for (const AdditionalNote &n : notes) {
+            const QString keyText = n.lineNumber > 0
+                                        ? QStringLiteral("%1 (%2 %3)").arg(n.key.toHtmlEscaped(), lblRow).arg(n.lineNumber)
+                                        : n.key.toHtmlEscaped();
+            notesHtml += QStringLiteral("<tr><td style=\"width:26%;font-weight:600;vertical-align:top\">%1</td><td>%2</td></tr>\n")
+                             .arg(keyText, n.value.toHtmlEscaped());
+        }
+        notesHtml += QStringLiteral("</tbody></table></div>\n");
+    }
+
     return QStringLiteral(
         "<!DOCTYPE html>\n<html lang=\"%1\"><head><meta charset=\"utf-8\">\n"
         "<title>%2 - %3</title>\n"
@@ -233,7 +286,7 @@ QString FaParser::renderInvoiceHtml(const KsefInvoice &inv, const QString &langu
         "<div><span>%27</span><span>%28</span></div>"
         "<div><span>%29</span><span>%30</span></div>"
         "<div class=\"gross\"><span>%31</span><span>%32</span></div>"
-        "</div></body></html>\n")
+        "</div>%33</body></html>\n")
         .arg(pl ? QStringLiteral("pl") : QStringLiteral("en"),
              title, inv.invoiceNumber.toHtmlEscaped(),
              lblNumber, lblKsef, inv.ksefNumber.toHtmlEscaped(),
@@ -245,7 +298,8 @@ QString FaParser::renderInvoiceHtml(const KsefInvoice &inv, const QString &langu
              lblLp, lblName, lblQty, lblUnit, lblUnitPrice, lblNet, lblVat, rows,
              lblSummaryNet, formatMoney(inv.netAmount, inv.currency, language),
              lblSummaryVat, formatMoney(inv.vatAmount, inv.currency, language),
-             lblSummaryGross, formatMoney(inv.grossAmount, inv.currency, language));
+             lblSummaryGross, formatMoney(inv.grossAmount, inv.currency, language),
+             notesHtml);
 }
 
 QString FaParser::renderInvoicePrintHtml(const KsefInvoice &inv, const QString &language) {
@@ -292,6 +346,31 @@ QString FaParser::renderInvoicePrintHtml(const KsefInvoice &inv, const QString &
             .arg(l.vatRate.toHtmlEscaped());
     }
 
+    QVector<AdditionalNote> notes = inv.additionalNotes;
+    if (notes.isEmpty() && !inv.rawXml.isEmpty()) {
+        KsefInvoice tmp;
+        if (parseFaXml(inv.rawXml, &tmp))
+            notes = tmp.additionalNotes;
+    }
+
+    QString notesHtml;
+    if (!notes.isEmpty()) {
+        const QString lblNotes = pl ? QStringLiteral("Dodatkowy opis") : QStringLiteral("Additional information");
+        const QString lblRow = pl ? QStringLiteral("Poz.") : QStringLiteral("Row");
+        notesHtml += QStringLiteral(
+            "<br clear=\"all\"><p style=\"margin:14px 0 4px 0;font-weight:bold;\">%1</p>"
+            "<table class=\"items\" cellspacing=\"0\" cellpadding=\"4\"><tbody>").arg(lblNotes);
+        for (const AdditionalNote &n : notes) {
+            const QString keyText = n.lineNumber > 0
+                                        ? QStringLiteral("%1 (%2 %3)").arg(n.key.toHtmlEscaped(), lblRow).arg(n.lineNumber)
+                                        : n.key.toHtmlEscaped();
+            notesHtml += QStringLiteral(
+                "<tr><td style=\"width:28%;font-weight:bold;background-color:#f7f7f9;\" valign=\"top\">%1</td>"
+                "<td valign=\"top\">%2</td></tr>").arg(keyText, n.value.toHtmlEscaped());
+        }
+        notesHtml += QStringLiteral("</tbody></table>");
+    }
+
     return QStringLiteral(
         "<html><head><meta charset=\"utf-8\">"
         "<style>"
@@ -330,7 +409,7 @@ QString FaParser::renderInvoicePrintHtml(const KsefInvoice &inv, const QString &
         "<tr><td>%26</td><td align=\"right\">%27</td></tr>"
         "<tr><td>%28</td><td align=\"right\">%29</td></tr>"
         "<tr class=\"gross\"><td>%30</td><td align=\"right\">%31</td></tr>"
-        "</table></body></html>")
+        "</table>%32</body></html>")
         .arg(title, lblNumber, inv.invoiceNumber.toHtmlEscaped(),
              lblKsef, inv.ksefNumber.toHtmlEscaped(),
              lblIssue, inv.issueDate.toHtmlEscaped(),
@@ -341,5 +420,6 @@ QString FaParser::renderInvoicePrintHtml(const KsefInvoice &inv, const QString &
              lblLp, lblName, lblQty, lblUnit, lblUnitPrice, lblNet, lblVat, rows,
              lblSummaryNet, formatMoney(inv.netAmount, inv.currency, language),
              lblSummaryVat, formatMoney(inv.vatAmount, inv.currency, language),
-             lblSummaryGross, formatMoney(inv.grossAmount, inv.currency, language));
+             lblSummaryGross, formatMoney(inv.grossAmount, inv.currency, language),
+             notesHtml);
 }

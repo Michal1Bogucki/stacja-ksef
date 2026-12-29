@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include <algorithm>
 #include <QCoreApplication>
 #include <QDate>
 #include <QDesktopServices>
@@ -44,14 +45,32 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
                 break;
             }
         }
-        // Upsert invoices by KSeF number, preserving local workflow status (approved/paid).
+        // Upsert invoices by KSeF number, preserving local workflow status and already-fetched XML details.
         for (const KsefInvoice &incoming : fetched) {
             bool found = false;
             for (KsefInvoice &existing : m_invoices) {
                 if (existing.ksefNumber == incoming.ksefNumber) {
                     const QString savedStatus = existing.status;
+                    const QString savedXml = existing.rawXml;
+                    const QVector<InvoiceLine> savedLines = existing.lines;
+                    const QVector<AdditionalNote> savedNotes = existing.additionalNotes;
+                    const QString savedDue = existing.dueDate;
+                    const QString savedBank = existing.bankAccount;
+                    const QString savedUpoRef = existing.upoReference;
+                    const QString savedUpoXml = existing.upoXml;
+                    const QString savedBuyer = existing.buyerName;
                     existing = incoming;
                     existing.status = savedStatus;
+                    if (existing.rawXml.isEmpty() && !savedXml.isEmpty()) {
+                        existing.rawXml = savedXml;
+                        existing.lines = savedLines;
+                        existing.additionalNotes = savedNotes;
+                        if (existing.dueDate.isEmpty()) existing.dueDate = savedDue;
+                        if (existing.bankAccount.isEmpty()) existing.bankAccount = savedBank;
+                        if (existing.buyerName.isEmpty() && !savedBuyer.isEmpty()) existing.buyerName = savedBuyer;
+                    }
+                    if (existing.upoReference.isEmpty()) existing.upoReference = savedUpoRef;
+                    if (existing.upoXml.isEmpty()) existing.upoXml = savedUpoXml;
                     found = true;
                     break;
                 }
@@ -67,6 +86,55 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
             setEvent(QStringLiteral("sync_done"), QString::number(m_accounts.size()));
         emit syncingChanged();
         emit stateChanged();
+        emit selectionChanged();
+        fetchSelectedInvoiceXml();
+    });
+
+    connect(&m_client, &KsefClient::invoiceXmlFetched, this,
+            [this](const QString &, const QString &ksefNumber, const QString &rawXml) {
+        if (m_fetchingXmlKsef == ksefNumber)
+            m_fetchingXmlKsef.clear();
+        for (KsefInvoice &inv : m_invoices) {
+            if (inv.ksefNumber == ksefNumber) {
+                const QString savedStatus = inv.status;
+                const QString savedDirection = inv.direction;
+                const QString savedAccountId = inv.accountId;
+                const QString savedAccountName = inv.accountName;
+                const QString savedAccountNip = inv.accountNip;
+                const QString savedUpoTs = inv.upoTimestamp;
+                const QString savedUpoHash = inv.upoHash;
+                const QString savedUpoRef = inv.upoReference;
+                const QString savedUpoXml = inv.upoXml;
+                if (FaParser::parseFaXml(rawXml, &inv)) {
+                    inv.rawXml = FaParser::prettyPrintXml(rawXml);
+                } else {
+                    inv.rawXml = rawXml;
+                }
+                inv.ksefNumber = ksefNumber;
+                inv.status = savedStatus;
+                inv.direction = savedDirection;
+                inv.accountId = savedAccountId;
+                inv.accountName = savedAccountName;
+                inv.accountNip = savedAccountNip;
+                if (inv.upoTimestamp.isEmpty()) inv.upoTimestamp = savedUpoTs;
+                if (inv.upoHash.isEmpty()) inv.upoHash = savedUpoHash;
+                if (inv.upoReference.isEmpty()) inv.upoReference = savedUpoRef;
+                if (inv.upoXml.isEmpty()) inv.upoXml = savedUpoXml;
+                break;
+            }
+        }
+        persist();
+        clearError();
+        emit stateChanged();
+        emit selectionChanged();
+    });
+
+    connect(&m_client, &KsefClient::invoiceXmlFailed, this,
+            [this](const QString &, const QString &ksefNumber, const QString &error) {
+        if (m_fetchingXmlKsef == ksefNumber)
+            m_fetchingXmlKsef.clear();
+        m_lastErrorMessage = ksefNumber + QStringLiteral(": ") + error;
+        emit errorChanged();
         emit selectionChanged();
     });
 
@@ -204,7 +272,7 @@ QVariantList Backend::accounts() const {
 }
 
 QVariantList Backend::filteredInvoices() const {
-    QVariantList list;
+    QVector<const KsefInvoice *> matched;
     const QString needle = m_searchQuery.trimmed().toLower();
     for (const KsefInvoice &inv : m_invoices) {
         if (!m_selectedAccountId.isEmpty() && inv.accountId != m_selectedAccountId)
@@ -224,24 +292,37 @@ QVariantList Backend::filteredInvoices() const {
             if (!match)
                 continue;
         }
+        matched.push_back(&inv);
+    }
+
+    // Sort merged invoices newest-first by issue date (then KSeF number for stability).
+    std::sort(matched.begin(), matched.end(), [](const KsefInvoice *a, const KsefInvoice *b) {
+        if (a->issueDate != b->issueDate)
+            return a->issueDate > b->issueDate;
+        return a->ksefNumber > b->ksefNumber;
+    });
+
+    QVariantList list;
+    list.reserve(matched.size());
+    for (const KsefInvoice *inv : matched) {
         list.push_back(QVariantMap{
-            {"ksefNumber", inv.ksefNumber},
-            {"accountId", inv.accountId},
-            {"accountName", inv.accountName},
-            {"accountNip", inv.accountNip},
-            {"invoiceNumber", inv.invoiceNumber},
-            {"issueDate", inv.issueDate},
-            {"dueDate", inv.dueDate},
-            {"sellerName", inv.sellerName},
-            {"sellerNip", inv.sellerNip},
-            {"buyerName", inv.buyerName},
-            {"buyerNip", inv.buyerNip},
-            {"netAmount", inv.netAmount},
-            {"vatAmount", inv.vatAmount},
-            {"grossAmount", inv.grossAmount},
-            {"currency", inv.currency},
-            {"direction", inv.direction},
-            {"status", inv.status},
+            {"ksefNumber", inv->ksefNumber},
+            {"accountId", inv->accountId},
+            {"accountName", inv->accountName},
+            {"accountNip", inv->accountNip},
+            {"invoiceNumber", inv->invoiceNumber},
+            {"issueDate", inv->issueDate},
+            {"dueDate", inv->dueDate},
+            {"sellerName", inv->sellerName},
+            {"sellerNip", inv->sellerNip},
+            {"buyerName", inv->buyerName},
+            {"buyerNip", inv->buyerNip},
+            {"netAmount", inv->netAmount},
+            {"vatAmount", inv->vatAmount},
+            {"grossAmount", inv->grossAmount},
+            {"currency", inv->currency},
+            {"direction", inv->direction},
+            {"status", inv->status},
         });
     }
     return list;
@@ -261,6 +342,20 @@ QVariantMap Backend::selectedInvoice() const {
             {"unitNetPrice", l.unitNetPrice},
             {"netAmount", l.netAmount},
             {"vatRate", l.vatRate},
+        });
+    }
+    QVariantList notes;
+    QVector<AdditionalNote> resolvedNotes = inv->additionalNotes;
+    if (resolvedNotes.isEmpty() && !inv->rawXml.isEmpty()) {
+        KsefInvoice tmp;
+        if (FaParser::parseFaXml(inv->rawXml, &tmp))
+            resolvedNotes = tmp.additionalNotes;
+    }
+    for (const AdditionalNote &n : resolvedNotes) {
+        notes.push_back(QVariantMap{
+            {"lineNumber", n.lineNumber},
+            {"key", n.key},
+            {"value", n.value},
         });
     }
     return {
@@ -288,6 +383,7 @@ QVariantMap Backend::selectedInvoice() const {
         {"upoHash", inv->upoHash},
         {"upoXml", inv->upoXml},
         {"lines", lines},
+        {"additionalNotes", notes},
     };
 }
 
@@ -298,6 +394,7 @@ void Backend::setSelectedAccountId(const QString &accountId) {
     ensureValidSelection();
     emit stateChanged();
     emit selectionChanged();
+    fetchSelectedInvoiceXml();
 }
 
 void Backend::setSelectedKsefNumber(const QString &ksefNumber) {
@@ -305,6 +402,29 @@ void Backend::setSelectedKsefNumber(const QString &ksefNumber) {
         return;
     m_selectedKsefNumber = ksefNumber;
     emit selectionChanged();
+    fetchSelectedInvoiceXml();
+}
+
+void Backend::fetchSelectedInvoiceXml() {
+    const KsefInvoice *inv = findInvoice(m_selectedKsefNumber);
+    if (!inv || !inv->rawXml.isEmpty() || m_fetchingXmlKsef == inv->ksefNumber)
+        return;
+    for (const KsefAccount &a : m_accounts) {
+        if (a.id == inv->accountId) {
+            if (a.environment == QStringLiteral("demo"))
+                return;
+            m_fetchingXmlKsef = inv->ksefNumber;
+            emit selectionChanged();
+            const QString secret = (a.authMode == QStringLiteral("master_cert"))
+                                       ? m_vault.decryptSecret(m_masterCert.encryptedKeyPem)
+                                       : m_vault.decryptSecret(a.encryptedToken);
+            const QString keyPass = (a.authMode == QStringLiteral("master_cert"))
+                                        ? m_vault.decryptSecret(m_masterCert.encryptedKeyPassphrase)
+                                        : QString();
+            m_client.fetchInvoiceXml(a, m_masterCert, secret, keyPass, inv->ksefNumber);
+            return;
+        }
+    }
 }
 
 void Backend::setSearchQuery(const QString &query) {

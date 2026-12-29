@@ -25,6 +25,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString directionFilter READ directionFilter WRITE setDirectionFilter NOTIFY stateChanged)
     Q_PROPERTY(QString statusFilter READ statusFilter WRITE setStatusFilter NOTIFY stateChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
+    Q_PROPERTY(bool loadingInvoiceXml READ loadingInvoiceXml NOTIFY selectionChanged)
     Q_PROPERTY(int totalAccounts READ totalAccounts NOTIFY stateChanged)
     Q_PROPERTY(int expiringCount READ expiringCount NOTIFY stateChanged)
     Q_PROPERTY(int totalInvoices READ totalInvoices NOTIFY stateChanged)
@@ -68,6 +69,7 @@ public:
     void setStatusFilter(const QString &status);
 
     bool syncing() const { return m_pendingSyncs > 0; }
+    bool loadingInvoiceXml() const { return m_fetchingXmlKsef == m_selectedKsefNumber && !m_fetchingXmlKsef.isEmpty(); }
     int totalAccounts() const { return static_cast<int>(m_accounts.size()); }
     int expiringCount() const;
     int totalInvoices() const { return static_cast<int>(m_invoices.size()); }
@@ -105,6 +107,7 @@ public:
     Q_INVOKABLE void discoverNipsFromKsef(const QString &environment);
     Q_INVOKABLE void syncAllAccounts();
     Q_INVOKABLE void syncAccount(const QString &accountId);
+    Q_INVOKABLE void fetchSelectedInvoiceXml();
     Q_INVOKABLE void setInvoiceStatus(const QString &ksefNumber, const QString &status);
     Q_INVOKABLE QString exportInvoiceHtml(const QString &ksefNumber, const QString &language,
                                           const QString &directory = {});
@@ -141,6 +144,7 @@ private:
 
     QString m_selectedAccountId;   // empty = all accounts
     QString m_selectedKsefNumber;
+    QString m_fetchingXmlKsef;
     QString m_searchQuery;
     QString m_accountSearchQuery;
     QString m_directionFilter = QStringLiteral("all");

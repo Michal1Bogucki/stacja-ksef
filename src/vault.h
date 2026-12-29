@@ -52,6 +52,13 @@ struct InvoiceLine {
     QString vatRate;
 };
 
+// A single <DodatkowyOpis> entry from a KSeF FA(2)/FA(3) invoice (e.g. ODCZYT, POSESJA).
+struct AdditionalNote {
+    int lineNumber = 0;
+    QString key;
+    QString value;
+};
+
 // Cached invoice metadata + raw FA(2)/FA(3) XML + UPO confirmation.
 struct KsefInvoice {
     QString ksefNumber;
@@ -78,6 +85,7 @@ struct KsefInvoice {
     QString upoHash;
     QString upoXml;
     QVector<InvoiceLine> lines;
+    QVector<AdditionalNote> additionalNotes;
 };
 
 // Encrypted local persistence and KSeF 2.0 cryptographic primitives (AES-256-GCM

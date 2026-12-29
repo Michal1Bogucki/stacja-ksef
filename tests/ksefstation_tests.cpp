@@ -227,6 +227,26 @@ private slots:
         const QString plHtml = FaParser::renderInvoiceHtml(invs.first(), "pl");
         QVERIFY(plHtml.contains("Faktura ustrukturyzowana KSeF"));
         QVERIFY(plHtml.contains("Do zapłaty brutto"));
+
+        // Verify <DodatkowyOpis> (e.g. ODCZYT, POSESJA) is parsed and rendered for PDF/Print.
+        const QString xmlWithNotes = QStringLiteral(
+            "<Faktura><Podmiot1><NIP>5252344078</NIP><Nazwa>Wodociagi</Nazwa></Podmiot1>"
+            "<Podmiot2><NIP>5261040828</NIP><Nazwa>WM Sloneczna</Nazwa></Podmiot2>"
+            "<Fa><KodWaluty>PLN</KodWaluty><P_1>2026-12-24</P_1><P_2>WOD/1/2026</P_2><P_15>169.75</P_15>"
+            "<DodatkowyOpis><NrWiersza>1</NrWiersza><Klucz>ODCZYT</Klucz>"
+            "<Wartosc>Odczyt radiowy 13.29m3</Wartosc></DodatkowyOpis>"
+            "<DodatkowyOpis><NrWiersza>1</NrWiersza><Klucz>POSESJA</Klucz>"
+            "<Wartosc>ul. Sloneczna 12</Wartosc></DodatkowyOpis></Fa></Faktura>");
+        KsefInvoice noted;
+        QVERIFY(FaParser::parseFaXml(xmlWithNotes, &noted));
+        QCOMPARE(noted.additionalNotes.size(), 2);
+        QCOMPARE(noted.additionalNotes[0].key, QString("ODCZYT"));
+        QCOMPARE(noted.additionalNotes[1].key, QString("POSESJA"));
+        const QString printHtml = FaParser::renderInvoicePrintHtml(noted, "pl");
+        QVERIFY(printHtml.contains("Dodatkowy opis"));
+        QVERIFY(printHtml.contains("ODCZYT"));
+        QVERIFY(printHtml.contains("Odczyt radiowy 13.29m3"));
+        QVERIFY(printHtml.contains("POSESJA"));
     }
 
     void backendManagesAccountsSyncsAndExports() {
