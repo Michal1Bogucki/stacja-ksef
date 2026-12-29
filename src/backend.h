@@ -89,6 +89,7 @@ public:
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void checkForUpdates();
     Q_INVOKABLE void openUpdateDownload();
+    Q_INVOKABLE void discoverNipsFromKsef(const QString &environment);
     Q_INVOKABLE void syncAllAccounts();
     Q_INVOKABLE void syncAccount(const QString &accountId);
     Q_INVOKABLE void setInvoiceStatus(const QString &ksefNumber, const QString &status);

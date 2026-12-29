@@ -99,6 +99,43 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
         emit updateChanged();
     });
 
+    connect(&m_client, &KsefClient::authorizedNipsDiscovered, this,
+            [this](const QString &environment, const QVector<KsefAccount> &discovered) {
+        if (m_pendingSyncs > 0)
+            --m_pendingSyncs;
+        int added = 0;
+        for (const KsefAccount &d : discovered) {
+            bool exists = false;
+            for (const KsefAccount &existing : m_accounts) {
+                if (existing.nip == d.nip && existing.environment == environment) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                KsefAccount acc = d;
+                acc.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                acc.expiryDate = m_masterCert.expiryDate.isValid() ? m_masterCert.expiryDate
+                                                                   : QDate::currentDate().addYears(2);
+                m_accounts.push_back(acc);
+                ++added;
+            }
+        }
+        persist();
+        clearError();
+        setEvent(QStringLiteral("nips_discovered"), QString::number(added));
+        emit syncingChanged();
+        emit stateChanged();
+    });
+
+    connect(&m_client, &KsefClient::discoveryFailed, this, [this](const QString &error) {
+        if (m_pendingSyncs > 0)
+            --m_pendingSyncs;
+        m_lastErrorMessage = error;
+        emit errorChanged();
+        emit syncingChanged();
+    });
+
     m_vault.load(&m_masterCert, &m_accounts, &m_invoices, &m_onboardingCompleted);
     if (m_accounts.isEmpty() && loadDemoIfEmpty) {
         KsefClient::buildDemoWorkspace(&m_masterCert, &m_accounts, &m_invoices);
@@ -461,6 +498,14 @@ void Backend::openUpdateDownload() {
                                ? QStringLiteral("https://github.com/Michal1Bogucki/stacja-ksef/releases")
                                : m_updateDownloadUrl;
     QDesktopServices::openUrl(QUrl(target));
+}
+
+void Backend::discoverNipsFromKsef(const QString &environment) {
+    ++m_pendingSyncs;
+    emit syncingChanged();
+    const QString keyPem = m_vault.decryptSecret(m_masterCert.encryptedKeyPem);
+    const QString keyPass = m_vault.decryptSecret(m_masterCert.encryptedKeyPassphrase);
+    m_client.discoverAuthorizedNips(environment, m_masterCert, keyPem, keyPass);
 }
 
 void Backend::syncAllAccounts() {

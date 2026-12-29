@@ -25,12 +25,19 @@ public:
     void syncAccount(const KsefAccount &account, const MasterCertificate &masterCert,
                      const QString &decryptedSecret, const QString &decryptedKeyPassphrase = {});
 
+    // Authenticates with the Master Certificate in the property manager's own
+    // NIP context and queries KSeF 2.0 for all NIPs that granted InvoiceRead/Write.
+    void discoverAuthorizedNips(const QString &environment, const MasterCertificate &masterCert,
+                                const QString &decryptedKeyPem, const QString &decryptedKeyPassphrase);
+
     // Checks GitHub Releases for a newer version (including BETA pre-releases).
     void checkForUpdates(const QString &currentVersion);
 
 signals:
     void accountSynced(const QString &accountId, const QVector<KsefInvoice> &invoices, const QString &summary);
     void accountSyncFailed(const QString &accountId, const QString &error);
+    void authorizedNipsDiscovered(const QString &environment, const QVector<KsefAccount> &accounts);
+    void discoveryFailed(const QString &error);
     void updateCheckCompleted(bool updateAvailable, const QString &latestVersion,
                               const QString &downloadUrl, const QString &error);
 
@@ -43,6 +50,9 @@ private:
     void pollAuthAndRedeem(const KsefAccount &account, const QString &referenceNumber,
                            const QString &authToken, int attempt);
     void queryInvoices(const KsefAccount &account, const QString &accessToken);
+    void pollDiscoveryAuthAndQuery(const QString &environment, const QString &referenceNumber,
+                                   const QString &authToken, int attempt);
+    void queryGrantedNips(const QString &environment, const QString &accessToken);
 
     QNetworkAccessManager m_network;
 };

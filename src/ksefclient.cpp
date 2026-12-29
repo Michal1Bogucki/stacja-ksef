@@ -143,9 +143,9 @@ KsefClient::KsefClient(QObject *parent) : QObject(parent) {}
 
 QString KsefClient::baseUrlForEnvironment(const QString &environment) {
     if (environment == QStringLiteral("prod"))
-        return QStringLiteral("https://api.ksef.mf.gov.pl/api/v2");
+        return QStringLiteral("https://api.ksef.mf.gov.pl/v2");
     if (environment == QStringLiteral("test"))
-        return QStringLiteral("https://api-test.ksef.mf.gov.pl/api/v2");
+        return QStringLiteral("https://api-test.ksef.mf.gov.pl/v2");
     return {};
 }
 
@@ -291,6 +291,193 @@ void KsefClient::syncAccount(const KsefAccount &account, const MasterCertificate
             authenticateWithXades(account, masterCert, decryptedSecret, decryptedKeyPassphrase, challenge);
         else
             authenticateWithToken(account, decryptedSecret, challenge, timestamp);
+    });
+}
+
+void KsefClient::discoverAuthorizedNips(const QString &environment, const MasterCertificate &masterCert,
+                                        const QString &decryptedKeyPem, const QString &decryptedKeyPassphrase) {
+    const QString base = baseUrlForEnvironment(environment);
+    if (base.isEmpty()) {
+        emit discoveryFailed(QStringLiteral("Select KSeF Test or Production environment to pull authorized NIPs"));
+        return;
+    }
+    if (!masterCert.configured || masterCert.ownerNip.isEmpty() || masterCert.certPem.isEmpty()
+        || decryptedKeyPem.isEmpty()) {
+        emit discoveryFailed(QStringLiteral("Configure Master Certificate Type 1 (X.509 PEM + Private Key) first"));
+        return;
+    }
+
+    QNetworkRequest req(QUrl(base + QStringLiteral("/auth/challenge")));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setRawHeader("X-Error-Format", "problem-details");
+
+    QNetworkReply *reply = m_network.post(req, QByteArrayLiteral("{}"));
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, environment, base, masterCert, decryptedKeyPem, decryptedKeyPassphrase] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            emit discoveryFailed(extractKsefError(reply));
+            return;
+        }
+        const QString challenge = QJsonDocument::fromJson(reply->readAll()).object().value("challenge").toString();
+        if (challenge.isEmpty()) {
+            emit discoveryFailed(QStringLiteral("KSeF challenge missing in response"));
+            return;
+        }
+        QString signError;
+        const QByteArray signedXml = Vault::buildAndSignAuthRequest(
+            challenge, masterCert.ownerNip, masterCert.certPem.toUtf8(),
+            decryptedKeyPem.toUtf8(), decryptedKeyPassphrase, &signError);
+        if (signedXml.isEmpty()) {
+            emit discoveryFailed(signError);
+            return;
+        }
+
+        QNetworkRequest authReq(QUrl(base + QStringLiteral("/auth/xades-signature")));
+        authReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/xml"));
+        authReq.setRawHeader("X-Error-Format", "problem-details");
+        QNetworkReply *authReply = m_network.post(authReq, signedXml);
+        connect(authReply, &QNetworkReply::finished, this, [this, authReply, environment] {
+            authReply->deleteLater();
+            if (authReply->error() != QNetworkReply::NoError) {
+                emit discoveryFailed(extractKsefError(authReply));
+                return;
+            }
+            const QJsonObject obj = QJsonDocument::fromJson(authReply->readAll()).object();
+            const QString ref = obj.value("referenceNumber").toString();
+            const QString authToken = obj.value("authenticationToken").toObject().value("token").toString();
+            if (ref.isEmpty() || authToken.isEmpty()) {
+                emit discoveryFailed(QStringLiteral("Invalid XAdES authentication response"));
+                return;
+            }
+            pollDiscoveryAuthAndQuery(environment, ref, authToken, 0);
+        });
+    });
+}
+
+void KsefClient::pollDiscoveryAuthAndQuery(const QString &environment, const QString &referenceNumber,
+                                           const QString &authToken, int attempt) {
+    if (attempt > 10) {
+        emit discoveryFailed(QStringLiteral("Authentication timed out"));
+        return;
+    }
+    const QString base = baseUrlForEnvironment(environment);
+    QNetworkRequest req(QUrl(base + QStringLiteral("/auth/") + referenceNumber));
+    req.setRawHeader("Authorization", ("Bearer " + authToken).toUtf8());
+    req.setRawHeader("X-Error-Format", "problem-details");
+
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, environment, referenceNumber, authToken, attempt, base] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            emit discoveryFailed(extractKsefError(reply));
+            return;
+        }
+        const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
+        const int code = obj.value("status").toObject().value("code").toInt();
+        if (code == 100) {
+            QTimer::singleShot(500, this, [this, environment, referenceNumber, authToken, attempt] {
+                pollDiscoveryAuthAndQuery(environment, referenceNumber, authToken, attempt + 1);
+            });
+            return;
+        }
+        if (code != 200) {
+            emit discoveryFailed(obj.value("status").toObject().value("description").toString(
+                QStringLiteral("Authentication rejected")));
+            return;
+        }
+
+        QNetworkRequest redeemReq(QUrl(base + QStringLiteral("/auth/token/redeem")));
+        redeemReq.setRawHeader("Authorization", ("Bearer " + authToken).toUtf8());
+        redeemReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        QNetworkReply *redeemReply = m_network.post(redeemReq, QByteArrayLiteral("{}"));
+        connect(redeemReply, &QNetworkReply::finished, this, [this, redeemReply, environment] {
+            redeemReply->deleteLater();
+            if (redeemReply->error() != QNetworkReply::NoError) {
+                emit discoveryFailed(extractKsefError(redeemReply));
+                return;
+            }
+            const QString accessToken = QJsonDocument::fromJson(redeemReply->readAll())
+                                            .object().value("accessToken").toObject().value("token").toString();
+            if (accessToken.isEmpty()) {
+                emit discoveryFailed(QStringLiteral("Missing JWT accessToken"));
+                return;
+            }
+            queryGrantedNips(environment, accessToken);
+        });
+    });
+}
+
+void KsefClient::queryGrantedNips(const QString &environment, const QString &accessToken) {
+    const QString base = baseUrlForEnvironment(environment);
+    QNetworkRequest req(QUrl(base + QStringLiteral("/permissions/query/entities/grants?pageSize=100&pageOffset=0")));
+    req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setRawHeader("X-Error-Format", "problem-details");
+
+    const QByteArray payload = QJsonDocument(QJsonObject{{"permissionState", "Active"}}).toJson(QJsonDocument::Compact);
+    QNetworkReply *reply = m_network.post(req, payload);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, environment, accessToken, base, payload] {
+        reply->deleteLater();
+        QHash<QString, QString> foundByNip;
+        auto parseGrants = [&](const QByteArray &body) {
+            const QJsonObject root = QJsonDocument::fromJson(body).object();
+            const QJsonArray arr = root.contains("permissions") ? root.value("permissions").toArray()
+                                                                : root.value("grants").toArray();
+            for (const QJsonValue &v : arr) {
+                const QJsonObject o = v.toObject();
+                const QString permType = o.value("permissionScope").toString(o.value("permissionType").toString());
+                if (!permType.isEmpty() && !permType.contains(QStringLiteral("InvoiceRead"))
+                    && !permType.contains(QStringLiteral("InvoiceWrite"))) {
+                    continue;
+                }
+                QString nip = o.value("contextIdentifier").toObject().value("value").toString();
+                if (nip.isEmpty())
+                    nip = o.value("targetIdentifier").toObject().value("value").toString();
+                if (nip.isEmpty())
+                    nip = o.value("authorIdentifier").toObject().value("value").toString();
+                const QString cleanNip = Vault::normalizeNip(nip);
+                if (!Vault::validateNip(cleanNip))
+                    continue;
+                QString desc = o.value("description").toString().trimmed();
+                if (desc.isEmpty())
+                    desc = QStringLiteral("Podmiot NIP ") + cleanNip;
+                if (!foundByNip.contains(cleanNip))
+                    foundByNip.insert(cleanNip, desc);
+            }
+        };
+
+        if (reply->error() == QNetworkReply::NoError)
+            parseGrants(reply->readAll());
+
+        // Also query personal/grants in case permissions were granted directly to a person/PESEL.
+        QNetworkRequest personalReq(QUrl(base + QStringLiteral("/permissions/query/personal/grants?pageSize=100&pageOffset=0")));
+        personalReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+        personalReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        personalReq.setRawHeader("X-Error-Format", "problem-details");
+
+        QNetworkReply *pReply = m_network.post(personalReq, payload);
+        connect(pReply, &QNetworkReply::finished, this, [this, pReply, environment, foundByNip, parseGrants]() mutable {
+            pReply->deleteLater();
+            if (pReply->error() == QNetworkReply::NoError) {
+                parseGrants(pReply->readAll());
+            } else if (foundByNip.isEmpty()) {
+                emit discoveryFailed(extractKsefError(pReply));
+                return;
+            }
+            QVector<KsefAccount> discovered;
+            for (auto it = foundByNip.begin(); it != foundByNip.end(); ++it) {
+                KsefAccount a;
+                a.nip = it.key();
+                a.name = it.value();
+                a.authMode = QStringLiteral("master_cert");
+                a.environment = environment;
+                a.status = QStringLiteral("connected");
+                discovered.push_back(a);
+            }
+            emit authorizedNipsDiscovered(environment, discovered);
+        });
     });
 }
 

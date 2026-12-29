@@ -19,7 +19,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool typing: addAccountDialog.opened || masterCertDialog.opened || onboardingDialog.opened || removeAccountDialog.opened || searchField.activeFocus
+    readonly property bool typing: addAccountDialog.opened || masterCertDialog.opened || onboardingDialog.opened || removeAccountDialog.opened || discoverNipsDialog.opened || searchField.activeFocus
     // Inspector tab: 0 = Preview, 1 = FA XML, 2 = UPO
     property int inspectorTab: 0
 
@@ -74,6 +74,8 @@ ApplicationWindow {
             return qsTr("Update available: %1").arg(backend.lastEventArg)
         if (code === "up_to_date")
             return qsTr("App is up to date (%1)").arg(backend.lastEventArg)
+        if (code === "nips_discovered")
+            return qsTr("Imported %1 new NIPs from KSeF").arg(backend.lastEventArg)
         return ""
     }
 
@@ -399,6 +401,13 @@ ApplicationWindow {
                                 font.bold: true
                                 opacity: 0.7
                                 Layout.fillWidth: true
+                            }
+                            Button {
+                                objectName: "discoverNipsButton"
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                text: qsTr("Pull NIPs")
+                                onClicked: discoverNipsDialog.open()
                             }
                             Button {
                                 objectName: "addAccountButton"
@@ -1322,6 +1331,53 @@ ApplicationWindow {
         }
     }
 
+    // Dialog: Pull Authorized NIPs from KSeF 2.0
+    Dialog {
+        id: discoverNipsDialog
+        objectName: "discoverNipsDialog"
+        anchors.centerIn: Overlay.overlay
+        width: 460
+        modal: true
+        title: qsTr("Pull authorized NIPs from KSeF")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || "#444"
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        onAccepted: {
+            const env = discoverEnvCombo.currentIndex === 0 ? "test" : "prod"
+            backend.discoverNipsFromKsef(env)
+        }
+
+        ColumnLayout {
+            width: discoverNipsDialog.availableWidth
+            spacing: 10
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                opacity: 0.85
+                text: qsTr("Authenticates with your Master Certificate (Type 1) and queries KSeF 2.0 (/v2/permissions/query/entities/grants) for every entity NIP that granted you InvoiceRead or InvoiceWrite permissions.")
+            }
+
+            ComboBox {
+                id: discoverEnvCombo
+                Layout.fillWidth: true
+                Material.roundedScale: theme.radius
+                model: [
+                    qsTr("KSeF Test (api-test.ksef.mf.gov.pl)"),
+                    qsTr("KSeF Production (api.ksef.mf.gov.pl)")
+                ]
+            }
+        }
+    }
+
     // First-Run Onboarding Wizard (3 steps)
     Dialog {
         id: onboardingDialog
@@ -1492,7 +1548,7 @@ ApplicationWindow {
                             font.pixelSize: 11
                             font.bold: true
                             color: theme.colors.yellow || "#eab308"
-                            text: qsTr("BETA software (v0.1.0-beta.2) — please verify on Demo or KSeF Test before production use.")
+                            text: qsTr("BETA software (v0.1.0-beta.3) — please verify on Demo or KSeF Test before production use.")
                         }
 
                         RowLayout {
