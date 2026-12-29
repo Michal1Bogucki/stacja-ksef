@@ -37,6 +37,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool updateChecking READ updateChecking NOTIFY updateChanged)
     Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
     Q_PROPERTY(QString updateDownloadUrl READ updateDownloadUrl NOTIFY updateChanged)
+    Q_PROPERTY(bool testServerEnabled READ testServerEnabled CONSTANT)
 
 public:
     explicit Backend(const QString &vaultPath = {}, const QString &masterSecret = {},
@@ -77,6 +78,13 @@ public:
     bool updateChecking() const { return m_updateChecking; }
     QString latestVersion() const { return m_latestVersion; }
     QString updateDownloadUrl() const { return m_updateDownloadUrl; }
+    bool testServerEnabled() const {
+#if KSEF_ENABLE_TEST_SERVER
+        return true;
+#else
+        return false;
+#endif
+    }
 
     Q_INVOKABLE bool validateNip(const QString &nip) const;
     Q_INVOKABLE QString addAccount(const QString &name, const QString &nip, const QString &authMode,

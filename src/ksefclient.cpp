@@ -13,6 +13,35 @@
 
 namespace {
 
+void parseGrantedNips(const QByteArray &body, QHash<QString, QString> *foundByNip) {
+    if (!foundByNip)
+        return;
+    const QJsonObject root = QJsonDocument::fromJson(body).object();
+    const QJsonArray arr = root.contains("permissions") ? root.value("permissions").toArray()
+                                                        : root.value("grants").toArray();
+    for (const QJsonValue &v : arr) {
+        const QJsonObject o = v.toObject();
+        const QString permType = o.value("permissionScope").toString(o.value("permissionType").toString());
+        if (!permType.isEmpty() && !permType.contains(QStringLiteral("InvoiceRead"))
+            && !permType.contains(QStringLiteral("InvoiceWrite"))) {
+            continue;
+        }
+        QString nip = o.value("contextIdentifier").toObject().value("value").toString();
+        if (nip.isEmpty())
+            nip = o.value("targetIdentifier").toObject().value("value").toString();
+        if (nip.isEmpty())
+            nip = o.value("authorIdentifier").toObject().value("value").toString();
+        const QString cleanNip = Vault::normalizeNip(nip);
+        if (!Vault::validateNip(cleanNip))
+            continue;
+        QString desc = o.value("description").toString().trimmed();
+        if (desc.isEmpty())
+            desc = QStringLiteral("Podmiot NIP ") + cleanNip;
+        if (!foundByNip->contains(cleanNip))
+            foundByNip->insert(cleanNip, desc);
+    }
+}
+
 QString extractKsefError(QNetworkReply *reply) {
     const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const QByteArray raw = reply->readAll().trimmed();
@@ -144,8 +173,10 @@ KsefClient::KsefClient(QObject *parent) : QObject(parent) {}
 QString KsefClient::baseUrlForEnvironment(const QString &environment) {
     if (environment == QStringLiteral("prod"))
         return QStringLiteral("https://api.ksef.mf.gov.pl/v2");
+#if KSEF_ENABLE_TEST_SERVER
     if (environment == QStringLiteral("test"))
         return QStringLiteral("https://api-test.ksef.mf.gov.pl/v2");
+#endif
     return {};
 }
 
@@ -421,35 +452,8 @@ void KsefClient::queryGrantedNips(const QString &environment, const QString &acc
     connect(reply, &QNetworkReply::finished, this, [this, reply, environment, accessToken, base, payload] {
         reply->deleteLater();
         QHash<QString, QString> foundByNip;
-        auto parseGrants = [&](const QByteArray &body) {
-            const QJsonObject root = QJsonDocument::fromJson(body).object();
-            const QJsonArray arr = root.contains("permissions") ? root.value("permissions").toArray()
-                                                                : root.value("grants").toArray();
-            for (const QJsonValue &v : arr) {
-                const QJsonObject o = v.toObject();
-                const QString permType = o.value("permissionScope").toString(o.value("permissionType").toString());
-                if (!permType.isEmpty() && !permType.contains(QStringLiteral("InvoiceRead"))
-                    && !permType.contains(QStringLiteral("InvoiceWrite"))) {
-                    continue;
-                }
-                QString nip = o.value("contextIdentifier").toObject().value("value").toString();
-                if (nip.isEmpty())
-                    nip = o.value("targetIdentifier").toObject().value("value").toString();
-                if (nip.isEmpty())
-                    nip = o.value("authorIdentifier").toObject().value("value").toString();
-                const QString cleanNip = Vault::normalizeNip(nip);
-                if (!Vault::validateNip(cleanNip))
-                    continue;
-                QString desc = o.value("description").toString().trimmed();
-                if (desc.isEmpty())
-                    desc = QStringLiteral("Podmiot NIP ") + cleanNip;
-                if (!foundByNip.contains(cleanNip))
-                    foundByNip.insert(cleanNip, desc);
-            }
-        };
-
         if (reply->error() == QNetworkReply::NoError)
-            parseGrants(reply->readAll());
+            parseGrantedNips(reply->readAll(), &foundByNip);
 
         // Also query personal/grants in case permissions were granted directly to a person/PESEL.
         QNetworkRequest personalReq(QUrl(base + QStringLiteral("/permissions/query/personal/grants?pageSize=100&pageOffset=0")));
@@ -458,10 +462,10 @@ void KsefClient::queryGrantedNips(const QString &environment, const QString &acc
         personalReq.setRawHeader("X-Error-Format", "problem-details");
 
         QNetworkReply *pReply = m_network.post(personalReq, payload);
-        connect(pReply, &QNetworkReply::finished, this, [this, pReply, environment, foundByNip, parseGrants]() mutable {
+        connect(pReply, &QNetworkReply::finished, this, [this, pReply, environment, foundByNip]() mutable {
             pReply->deleteLater();
             if (pReply->error() == QNetworkReply::NoError) {
-                parseGrants(pReply->readAll());
+                parseGrantedNips(pReply->readAll(), &foundByNip);
             } else if (foundByNip.isEmpty()) {
                 emit discoveryFailed(extractKsefError(pReply));
                 return;

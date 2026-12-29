@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -79,6 +80,39 @@ ApplicationWindow {
         return ""
     }
 
+    function urlToLocalPath(fileUrl) {
+        let p = String(fileUrl || "")
+        if (p.startsWith("file:///")) {
+            p = decodeURIComponent(p.slice(8))
+            // Keep leading slash on Unix paths; strip it on Windows drive paths (C:/...).
+            if (!/^[A-Za-z]:\//.test(p))
+                p = "/" + p
+        }
+        return p
+    }
+
+    FileDialog {
+        id: certFilePicker
+        title: qsTr("Select X.509 Certificate (.crt / .pem)")
+        nameFilters: [qsTr("Certificates (*.crt *.cer *.pem)"), qsTr("All files (*)")]
+        property var targetField: null
+        onAccepted: {
+            if (targetField)
+                targetField.text = win.urlToLocalPath(selectedFile)
+        }
+    }
+
+    FileDialog {
+        id: keyFilePicker
+        title: qsTr("Select Private Key (.key / .pem)")
+        nameFilters: [qsTr("Private keys (*.key *.pem)"), qsTr("All files (*)")]
+        property var targetField: null
+        onAccepted: {
+            if (targetField)
+                targetField.text = win.urlToLocalPath(selectedFile)
+        }
+    }
+
     Shortcut { sequence: "Space"; enabled: !win.typing && !help.opened; onActivated: backend.syncAllAccounts() }
     Shortcut { sequence: "N"; enabled: !win.typing && !help.opened; onActivated: addAccountDialog.open() }
     Shortcut { sequence: "C"; enabled: !win.typing && !help.opened; onActivated: masterCertDialog.open() }
@@ -133,6 +167,12 @@ ApplicationWindow {
                                     font.bold: true
                                     color: "#111111"
                                 }
+                            }
+                            Label {
+                                objectName: "versionLabel"
+                                text: "v" + Qt.application.version
+                                font.pixelSize: 11
+                                opacity: 0.72
                             }
                         }
                         Label {
@@ -393,28 +433,37 @@ ApplicationWindow {
                             }
                         }
 
-                        RowLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
+                            spacing: 4
+
                             Label {
+                                Layout.fillWidth: true
                                 text: qsTr("Managed entities (NIP)")
                                 font.pixelSize: 11
                                 font.bold: true
                                 opacity: 0.7
+                                elide: Text.ElideRight
+                            }
+
+                            RowLayout {
                                 Layout.fillWidth: true
-                            }
-                            Button {
-                                objectName: "discoverNipsButton"
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                text: qsTr("Pull NIPs")
-                                onClicked: discoverNipsDialog.open()
-                            }
-                            Button {
-                                objectName: "addAccountButton"
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                text: qsTr("+ Add")
-                                onClicked: addAccountDialog.open()
+                                spacing: 6
+
+                                Button {
+                                    objectName: "discoverNipsButton"
+                                    Layout.fillWidth: true
+                                    Material.roundedScale: theme.radius
+                                    text: qsTr("Pull NIPs")
+                                    onClicked: discoverNipsDialog.open()
+                                }
+                                Button {
+                                    objectName: "addAccountButton"
+                                    Layout.fillWidth: true
+                                    Material.roundedScale: theme.radius
+                                    text: qsTr("+ Add")
+                                    onClicked: addAccountDialog.open()
+                                }
                             }
                         }
 
@@ -492,24 +541,38 @@ ApplicationWindow {
                                         opacity: 0.8
                                     }
 
-                                    Button {
-                                        flat: true
-                                        implicitWidth: 28
-                                        implicitHeight: 28
-                                        padding: 0
-                                        Material.roundedScale: theme.radius
-                                        text: "×"
-                                        onClicked: {
-                                            removeAccountDialog.targetId = modelData.id
-                                            removeAccountDialog.targetName = modelData.name
-                                            removeAccountDialog.open()
+                                    Rectangle {
+                                        Layout.preferredWidth: 26
+                                        Layout.preferredHeight: 26
+                                        radius: Math.min(4, theme.radius)
+                                        color: removeArea.containsMouse ? (theme.colors.red || "#ef4444") : "transparent"
+
+                                        Label {
+                                            anchors.centerIn: parent
+                                            text: "×"
+                                            font.pixelSize: 16
+                                            font.bold: true
+                                            color: removeArea.containsMouse ? "white" : theme.foreground
+                                            opacity: removeArea.containsMouse ? 1.0 : 0.75
+                                        }
+
+                                        MouseArea {
+                                            id: removeArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                removeAccountDialog.targetId = modelData.id
+                                                removeAccountDialog.targetName = modelData.name
+                                                removeAccountDialog.open()
+                                            }
                                         }
                                     }
                                 }
 
                                 MouseArea {
                                     anchors.fill: parent
-                                    anchors.rightMargin: 34
+                                    anchors.rightMargin: 38
                                     onClicked: backend.selectedAccountId = modelData.id
                                 }
                             }
@@ -1144,8 +1207,8 @@ ApplicationWindow {
 
         onAccepted: {
             const auth = accAuthCombo.currentIndex === 0 ? "master_cert" : "ksef_token"
-            const envs = ["demo", "test", "prod"]
-            const env = envs[accEnvCombo.currentIndex] || "demo"
+            const envs = backend.testServerEnabled ? ["prod", "test", "demo"] : ["prod", "demo"]
+            const env = envs[accEnvCombo.currentIndex] || "prod"
             backend.addAccount(accNameField.text, accNipField.text, auth, env, accTokenField.text, accExpiryField.text)
         }
 
@@ -1191,11 +1254,16 @@ ApplicationWindow {
                 id: accEnvCombo
                 Layout.fillWidth: true
                 Material.roundedScale: theme.radius
-                model: [
-                    qsTr("Demo / Mock mode (offline simulation)"),
-                    qsTr("KSeF Test (api-test.ksef.mf.gov.pl)"),
-                    qsTr("KSeF Production (api.ksef.mf.gov.pl)")
-                ]
+                model: backend.testServerEnabled
+                       ? [
+                           qsTr("KSeF Production (api.ksef.mf.gov.pl)"),
+                           qsTr("KSeF Test (api-test.ksef.mf.gov.pl)"),
+                           qsTr("Demo / Mock mode (offline simulation)")
+                         ]
+                       : [
+                           qsTr("KSeF Production (api.ksef.mf.gov.pl)"),
+                           qsTr("Demo / Mock mode (offline simulation)")
+                         ]
             }
 
             TextField {
@@ -1278,27 +1346,41 @@ ApplicationWindow {
                 placeholderText: qsTr("Expiry date YYYY-MM-DD (default: +2 years)")
             }
 
-            ScrollView {
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 68
-                TextArea {
+                spacing: 8
+
+                TextField {
                     id: certPemField
-                    wrapMode: TextEdit.WrapAnywhere
-                    font.family: "monospace"
-                    font.pixelSize: 11
-                    placeholderText: qsTr("X.509 Certificate PEM or .crt file path")
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("X.509 Certificate (.crt / .pem file path or PEM)")
+                }
+                Button {
+                    Material.roundedScale: theme.radius
+                    text: qsTr("Choose file...")
+                    onClicked: {
+                        certFilePicker.targetField = certPemField
+                        certFilePicker.open()
+                    }
                 }
             }
 
-            ScrollView {
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 68
-                TextArea {
+                spacing: 8
+
+                TextField {
                     id: certKeyField
-                    wrapMode: TextEdit.WrapAnywhere
-                    font.family: "monospace"
-                    font.pixelSize: 11
-                    placeholderText: qsTr("Private Key PEM or .key file path (encrypted at rest)")
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Private Key (.key / .pem file path or PEM)")
+                }
+                Button {
+                    Material.roundedScale: theme.radius
+                    text: qsTr("Choose file...")
+                    onClicked: {
+                        keyFilePicker.targetField = certKeyField
+                        keyFilePicker.open()
+                    }
                 }
             }
 
@@ -1359,7 +1441,7 @@ ApplicationWindow {
         standardButtons: Dialog.Ok | Dialog.Cancel
 
         onAccepted: {
-            const env = discoverEnvCombo.currentIndex === 0 ? "test" : "prod"
+            const env = backend.testServerEnabled && discoverEnvCombo.currentIndex === 1 ? "test" : "prod"
             backend.discoverNipsFromKsef(env)
         }
 
@@ -1379,11 +1461,12 @@ ApplicationWindow {
 
             ComboBox {
                 id: discoverEnvCombo
+                visible: backend.testServerEnabled
                 Layout.fillWidth: true
                 Material.roundedScale: theme.radius
                 model: [
-                    qsTr("KSeF Test (api-test.ksef.mf.gov.pl)"),
-                    qsTr("KSeF Production (api.ksef.mf.gov.pl)")
+                    qsTr("KSeF Production (api.ksef.mf.gov.pl)"),
+                    qsTr("KSeF Test (api-test.ksef.mf.gov.pl)")
                 ]
             }
         }
@@ -1422,7 +1505,7 @@ ApplicationWindow {
             obAccNip.text = ""
             obAccToken.text = ""
             obAccAuth.currentIndex = 0
-            obAccEnv.currentIndex = 1
+            obAccEnv.currentIndex = 0
         }
 
         ColumnLayout {
@@ -1539,7 +1622,7 @@ ApplicationWindow {
                                     objectName: "onboardingLiveRadio"
                                     Layout.fillWidth: true
                                     checked: onboardingDialog.liveSetup
-                                    text: qsTr("Configure my real KSeF 2.0 accounts (Test / Production)")
+                                    text: qsTr("Configure my real KSeF 2.0 accounts")
                                     onClicked: onboardingDialog.liveSetup = true
                                 }
                                 Label {
@@ -1559,7 +1642,7 @@ ApplicationWindow {
                             font.pixelSize: 11
                             font.bold: true
                             color: theme.colors.yellow || "#eab308"
-                            text: qsTr("BETA software (v0.1.0-beta.4) — please verify on Demo or KSeF Test before production use.")
+                            text: qsTr("BETA software (v0.1.0-beta.5) — please test in Demo mode before production use.")
                         }
 
                         RowLayout {
@@ -1627,27 +1710,41 @@ ApplicationWindow {
                             placeholderText: qsTr("Expiry date YYYY-MM-DD (default: +2 years)")
                         }
 
-                        ScrollView {
+                        RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 54
-                            TextArea {
+                            spacing: 8
+
+                            TextField {
                                 id: obCertPem
-                                wrapMode: TextEdit.WrapAnywhere
-                                font.family: "monospace"
-                                font.pixelSize: 11
-                                placeholderText: qsTr("X.509 Certificate PEM or .crt file path")
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("X.509 Certificate (.crt / .pem file path or PEM)")
+                            }
+                            Button {
+                                Material.roundedScale: theme.radius
+                                text: qsTr("Choose file...")
+                                onClicked: {
+                                    certFilePicker.targetField = obCertPem
+                                    certFilePicker.open()
+                                }
                             }
                         }
 
-                        ScrollView {
+                        RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 54
-                            TextArea {
+                            spacing: 8
+
+                            TextField {
                                 id: obCertKey
-                                wrapMode: TextEdit.WrapAnywhere
-                                font.family: "monospace"
-                                font.pixelSize: 11
-                                placeholderText: qsTr("Private Key PEM or .key file path (encrypted at rest)")
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("Private Key (.key / .pem file path or PEM)")
+                            }
+                            Button {
+                                Material.roundedScale: theme.radius
+                                text: qsTr("Choose file...")
+                                onClicked: {
+                                    keyFilePicker.targetField = obCertKey
+                                    keyFilePicker.open()
+                                }
                             }
                         }
 
@@ -1709,11 +1806,16 @@ ApplicationWindow {
                             id: obAccEnv
                             Layout.fillWidth: true
                             Material.roundedScale: theme.radius
-                            model: [
-                                qsTr("Demo / Mock mode (offline simulation)"),
-                                qsTr("KSeF Test (api-test.ksef.mf.gov.pl)"),
-                                qsTr("KSeF Production (api.ksef.mf.gov.pl)")
-                            ]
+                            model: backend.testServerEnabled
+                                   ? [
+                                       qsTr("KSeF Production (api.ksef.mf.gov.pl)"),
+                                       qsTr("KSeF Test (api-test.ksef.mf.gov.pl)"),
+                                       qsTr("Demo / Mock mode (offline simulation)")
+                                     ]
+                                   : [
+                                       qsTr("KSeF Production (api.ksef.mf.gov.pl)"),
+                                       qsTr("Demo / Mock mode (offline simulation)")
+                                     ]
                         }
 
                         TextField {
@@ -1797,9 +1899,9 @@ ApplicationWindow {
                         } else {
                             if (obAccName.text.trim().length > 0 && backend.validateNip(obAccNip.text)) {
                                 const auth = obAccAuth.currentIndex === 0 ? "master_cert" : "ksef_token"
-                                const envs = ["demo", "test", "prod"]
+                                const envs = backend.testServerEnabled ? ["prod", "test", "demo"] : ["prod", "demo"]
                                 backend.addAccount(obAccName.text, obAccNip.text, auth,
-                                                   envs[obAccEnv.currentIndex] || "test", obAccToken.text, "")
+                                                   envs[obAccEnv.currentIndex] || "prod", obAccToken.text, "")
                             }
                             backend.completeOnboarding()
                             onboardingDialog.close()

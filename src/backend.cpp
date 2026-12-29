@@ -377,9 +377,13 @@ QString Backend::addAccount(const QString &name, const QString &nip, const QStri
     acc.nip = cleanNip;
     acc.authMode = (authMode == QStringLiteral("ksef_token")) ? QStringLiteral("ksef_token")
                                                               : QStringLiteral("master_cert");
+#if KSEF_ENABLE_TEST_SERVER
     acc.environment = (environment == QStringLiteral("test") || environment == QStringLiteral("prod"))
                           ? environment
                           : QStringLiteral("demo");
+#else
+    acc.environment = (environment == QStringLiteral("demo")) ? QStringLiteral("demo") : QStringLiteral("prod");
+#endif
     if (acc.authMode == QStringLiteral("ksef_token") && !ksefToken.trimmed().isEmpty())
         acc.encryptedToken = m_vault.encryptSecret(ksefToken.trimmed());
 

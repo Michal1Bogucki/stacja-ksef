@@ -9,6 +9,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Keep the KSeF Test environment out of end-user releases by default.
+option(KSEF_ENABLE_TEST_SERVER "Enable KSeF Test server (api-test.ksef.mf.gov.pl)" OFF)
+
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Xml Qml Quick QuickControls2 Test)
 find_package(OpenSSL REQUIRED)
 
@@ -18,6 +21,8 @@ file(GLOB ksefstation_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM ksefstation_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(ksefstation_core STATIC ${ksefstation_sources})
 target_include_directories(ksefstation_core PUBLIC src)
+target_compile_definitions(ksefstation_core PUBLIC
+  KSEF_ENABLE_TEST_SERVER=$<BOOL:${KSEF_ENABLE_TEST_SERVER}>)
 target_link_libraries(ksefstation_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Xml Qt6::Qml Qt6::Quick Qt6::QuickControls2
   OpenSSL::Crypto)
