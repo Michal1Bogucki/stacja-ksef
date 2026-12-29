@@ -245,13 +245,18 @@ private slots:
         QTRY_VERIFY(!backend.syncing());
         QCOMPARE(backend.lastEventCode(), QString("sync_done"));
 
-        // Export HTML, XML, and UPO atomically.
+        // Export HTML, PDF, XML, and UPO atomically.
         const QString ksefNum = backend.selectedKsefNumber();
         QVERIFY(!ksefNum.isEmpty());
         const QString htmlPath = backend.exportInvoiceHtml(ksefNum, "pl", dir.path());
+        const QString pdfPath = backend.exportInvoicePdf(ksefNum, "pl", dir.path());
         const QString xmlPath = backend.exportInvoiceXml(ksefNum, dir.path());
         const QString upoPath = backend.exportUpoXml(ksefNum, dir.path());
         QVERIFY(QFile::exists(htmlPath));
+        QVERIFY(QFile::exists(pdfPath));
+        QFile pdfFile(pdfPath);
+        QVERIFY(pdfFile.open(QIODevice::ReadOnly));
+        QVERIFY(pdfFile.read(5).startsWith("%PDF-"));
         QVERIFY(QFile::exists(xmlPath));
         QVERIFY(QFile::exists(upoPath));
 
@@ -267,9 +272,19 @@ private slots:
         Backend reloaded(dir.filePath("vault.json"), "secret", true);
         QVERIFY(reloaded.onboardingCompleted());
 
+        // Renaming an account updates the account and its invoices cleanly.
+        QVERIFY(backend.renameAccount(newId, "WM Nowa 10 — Budynek B"));
+        QCOMPARE(backend.lastEventCode(), QString("account_renamed"));
+
         // Removing an account removes it and persists cleanly.
         QVERIFY(backend.removeAccount(newId));
         QCOMPARE(backend.totalAccounts(), 5);
+
+        // Filtering managed accounts by name or NIP works cleanly.
+        backend.setAccountSearchQuery("Gdańsk");
+        QCOMPARE(backend.accounts().size(), 1);
+        backend.setAccountSearchQuery("");
+        QCOMPARE(backend.accounts().size(), 5);
 
         // Invalid certificate/key surfaces a clear error message.
         QVERIFY(!backend.configureMasterCert("Test Cert", "5213017228", "not-a-cert", "not-a-key", "secret", ""));

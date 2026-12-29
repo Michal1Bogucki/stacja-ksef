@@ -4,8 +4,15 @@
 #include <QDate>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileInfo>
+#include <QMarginsF>
+#include <QPageLayout>
+#include <QPageSize>
+#include <QPrintDialog>
+#include <QPrinter>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTextDocument>
 #include <QUrl>
 #include <QUuid>
 
@@ -160,7 +167,13 @@ QVariantMap Backend::masterCert() const {
 QVariantList Backend::accounts() const {
     QVariantList list;
     list.reserve(m_accounts.size());
+    const QString needle = m_accountSearchQuery.trimmed().toLower();
     for (const KsefAccount &a : m_accounts) {
+        if (!needle.isEmpty()) {
+            const bool match = a.name.toLower().contains(needle) || a.nip.contains(needle);
+            if (!match)
+                continue;
+        }
         int total = 0;
         int unread = 0;
         for (const KsefInvoice &inv : m_invoices) {
@@ -303,6 +316,13 @@ void Backend::setSearchQuery(const QString &query) {
     emit selectionChanged();
 }
 
+void Backend::setAccountSearchQuery(const QString &query) {
+    if (m_accountSearchQuery == query)
+        return;
+    m_accountSearchQuery = query;
+    emit stateChanged();
+}
+
 void Backend::setDirectionFilter(const QString &direction) {
     if (m_directionFilter == direction)
         return;
@@ -402,6 +422,36 @@ QString Backend::addAccount(const QString &name, const QString &nip, const QStri
     setEvent(QStringLiteral("account_added"), acc.name);
     emit stateChanged();
     return acc.id;
+}
+
+bool Backend::renameAccount(const QString &accountId, const QString &newName) {
+    const QString trimmed = newName.trimmed();
+    if (trimmed.isEmpty()) {
+        m_lastErrorMessage = QStringLiteral("Property / Entity name is required");
+        emit errorChanged();
+        return false;
+    }
+    bool updated = false;
+    for (KsefAccount &a : m_accounts) {
+        if (a.id == accountId) {
+            a.name = trimmed;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated)
+        return false;
+
+    for (KsefInvoice &inv : m_invoices) {
+        if (inv.accountId == accountId)
+            inv.accountName = trimmed;
+    }
+    clearError();
+    persist();
+    setEvent(QStringLiteral("account_renamed"), trimmed);
+    emit stateChanged();
+    emit selectionChanged();
+    return true;
 }
 
 bool Backend::removeAccount(const QString &accountId) {
@@ -581,6 +631,76 @@ QString Backend::exportInvoiceHtml(const QString &ksefNumber, const QString &lan
     if (!saved.isEmpty())
         setEvent(QStringLiteral("exported"), saved);
     return saved;
+}
+
+QString Backend::exportInvoicePdf(const QString &ksefNumber, const QString &language,
+                                  const QString &targetFileOrDir) {
+    const KsefInvoice *inv = findInvoice(ksefNumber);
+    if (!inv)
+        return {};
+
+    QString outPath = targetFileOrDir.trimmed();
+    if (outPath.startsWith(QStringLiteral("file://")))
+        outPath = QUrl(outPath).toLocalFile();
+
+    const QString defaultFile = sanitizeFilename(inv->invoiceNumber) + QStringLiteral(".pdf");
+    if (outPath.isEmpty()) {
+        QString dl = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if (dl.isEmpty())
+            dl = QDir::homePath();
+        QDir().mkpath(dl);
+        outPath = dl + QStringLiteral("/") + defaultFile;
+    } else if (QFileInfo(outPath).isDir() || !outPath.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
+        QDir().mkpath(outPath);
+        outPath = outPath + QStringLiteral("/") + defaultFile;
+    } else {
+        QDir().mkpath(QFileInfo(outPath).absolutePath());
+    }
+
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(outPath);
+    printer.setPageSize(QPageSize(QPageSize::A4));
+    printer.setPageOrientation(QPageLayout::Portrait);
+    printer.setPageMargins(QMarginsF(12, 12, 12, 12), QPageLayout::Millimeter);
+
+    QTextDocument doc;
+    doc.setHtml(FaParser::renderInvoicePrintHtml(*inv, language));
+    doc.print(&printer);
+
+    if (!QFileInfo::exists(outPath) || QFileInfo(outPath).size() == 0) {
+        m_lastErrorMessage = QStringLiteral("Failed to write PDF file: ") + outPath;
+        emit errorChanged();
+        return {};
+    }
+
+    clearError();
+    setEvent(QStringLiteral("exported"), outPath);
+    return outPath;
+}
+
+bool Backend::printInvoice(const QString &ksefNumber, const QString &language) {
+    const KsefInvoice *inv = findInvoice(ksefNumber);
+    if (!inv)
+        return false;
+
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setPageSize(QPageSize(QPageSize::A4));
+    printer.setPageOrientation(QPageLayout::Portrait);
+    printer.setPageMargins(QMarginsF(12, 12, 12, 12), QPageLayout::Millimeter);
+    printer.setDocName(inv->invoiceNumber);
+
+    QPrintDialog dialog(&printer);
+    dialog.setWindowTitle(inv->invoiceNumber);
+    if (dialog.exec() != QDialog::Accepted)
+        return false;
+
+    QTextDocument doc;
+    doc.setHtml(FaParser::renderInvoicePrintHtml(*inv, language));
+    doc.print(&printer);
+    clearError();
+    setEvent(QStringLiteral("printed"), inv->invoiceNumber);
+    return true;
 }
 
 QString Backend::exportInvoiceXml(const QString &ksefNumber, const QString &directory) {

@@ -247,3 +247,99 @@ QString FaParser::renderInvoiceHtml(const KsefInvoice &inv, const QString &langu
              lblSummaryVat, formatMoney(inv.vatAmount, inv.currency, language),
              lblSummaryGross, formatMoney(inv.grossAmount, inv.currency, language));
 }
+
+QString FaParser::renderInvoicePrintHtml(const KsefInvoice &inv, const QString &language) {
+    // Table-based HTML4 layout for QTextDocument (PDF export & native printing),
+    // since Qt's rich-text engine does not support CSS Flexbox or Grid.
+    const bool pl = language.startsWith(QStringLiteral("pl"));
+    const QString title = pl ? QStringLiteral("Faktura ustrukturyzowana KSeF") : QStringLiteral("KSeF Structured Invoice");
+    const QString lblNumber = pl ? QStringLiteral("Numer faktury") : QStringLiteral("Invoice Number");
+    const QString lblKsef = pl ? QStringLiteral("Numer KSeF") : QStringLiteral("KSeF Number");
+    const QString lblIssue = pl ? QStringLiteral("Data wystawienia") : QStringLiteral("Issue Date");
+    const QString lblDue = pl ? QStringLiteral("Termin płatności") : QStringLiteral("Due Date");
+    const QString lblSeller = pl ? QStringLiteral("Sprzedawca (Podmiot1)") : QStringLiteral("Seller (Podmiot1)");
+    const QString lblBuyer = pl ? QStringLiteral("Nabywca (Podmiot2)") : QStringLiteral("Buyer (Podmiot2)");
+    const QString lblBank = pl ? QStringLiteral("Rachunek bankowy") : QStringLiteral("Bank Account");
+    const QString lblLp = pl ? QStringLiteral("Lp.") : QStringLiteral("#");
+    const QString lblName = pl ? QStringLiteral("Nazwa towaru / usługi") : QStringLiteral("Description");
+    const QString lblQty = pl ? QStringLiteral("Ilość") : QStringLiteral("Qty");
+    const QString lblUnit = pl ? QStringLiteral("Jm.") : QStringLiteral("Unit");
+    const QString lblUnitPrice = pl ? QStringLiteral("Cena netto") : QStringLiteral("Unit Net");
+    const QString lblNet = pl ? QStringLiteral("Wartość netto") : QStringLiteral("Net");
+    const QString lblVat = pl ? QStringLiteral("VAT") : QStringLiteral("VAT");
+    const QString lblSummaryNet = pl ? QStringLiteral("Razem netto") : QStringLiteral("Total Net");
+    const QString lblSummaryVat = pl ? QStringLiteral("Razem VAT") : QStringLiteral("Total VAT");
+    const QString lblSummaryGross = pl ? QStringLiteral("Do zapłaty brutto") : QStringLiteral("Total Gross");
+
+    QString rows;
+    for (const InvoiceLine &l : inv.lines) {
+        rows += QStringLiteral(
+            "<tr>"
+            "<td align=\"center\">%1</td>"
+            "<td>%2</td>"
+            "<td align=\"right\">%3</td>"
+            "<td align=\"center\">%4</td>"
+            "<td align=\"right\">%5</td>"
+            "<td align=\"right\">%6</td>"
+            "<td align=\"right\">%7%</td>"
+            "</tr>")
+            .arg(l.number)
+            .arg(l.name.toHtmlEscaped())
+            .arg(QString::number(l.quantity, 'f', 2))
+            .arg(l.unit.toHtmlEscaped())
+            .arg(formatMoney(l.unitNetPrice, inv.currency, language))
+            .arg(formatMoney(l.netAmount, inv.currency, language))
+            .arg(l.vatRate.toHtmlEscaped());
+    }
+
+    return QStringLiteral(
+        "<html><head><meta charset=\"utf-8\">"
+        "<style>"
+        "body { font-family: sans-serif; color: #111111; font-size: 9.5pt; }"
+        "h1 { font-size: 15pt; margin: 0 0 4px 0; }"
+        "table.meta { width: 100%; border-bottom: 2px solid #222222; margin-bottom: 14px; }"
+        "table.parties { width: 100%; margin-bottom: 14px; }"
+        "td.party { width: 49%; border: 1px solid #cccccc; padding: 8px; vertical-align: top; }"
+        "table.items { width: 100%; border-collapse: collapse; margin-bottom: 16px; }"
+        "table.items th { background-color: #f0f0f2; border: 1px solid #bbbbbb; padding: 6px; font-size: 8.5pt; }"
+        "table.items td { border: 1px solid #cccccc; padding: 6px; font-size: 8.5pt; }"
+        "table.totals { width: 45%; border-collapse: collapse; }"
+        "table.totals td { padding: 5px 8px; border-bottom: 1px solid #dddddd; }"
+        "tr.gross td { font-weight: bold; font-size: 11pt; border-top: 2px solid #222222; border-bottom: 2px solid #222222; }"
+        "</style></head><body>"
+        "<table class=\"meta\" cellspacing=\"0\" cellpadding=\"4\"><tr>"
+        "<td valign=\"top\"><h1>%1</h1>"
+        "<div>%2: <b>%3</b></div>"
+        "<div>%4: <span style=\"font-family:monospace;\">%5</span></div></td>"
+        "<td align=\"right\" valign=\"top\">"
+        "<div>%6: <b>%7</b></div>"
+        "<div>%8: <b>%9</b></div></td>"
+        "</tr></table>"
+        "<table class=\"parties\" cellspacing=\"6\" cellpadding=\"0\"><tr>"
+        "<td class=\"party\"><div style=\"color:#555555;font-size:8pt;\">%10</div>"
+        "<div><b>%11</b></div><div>NIP: %12</div></td>"
+        "<td class=\"party\"><div style=\"color:#555555;font-size:8pt;\">%13</div>"
+        "<div><b>%14</b></div><div>NIP: %15</div></td>"
+        "</tr></table>"
+        "<p style=\"margin:0 0 12px 0;\">%16: <span style=\"font-family:monospace;\">%17</span></p>"
+        "<table class=\"items\" cellspacing=\"0\" cellpadding=\"4\">"
+        "<thead><tr><th>%18</th><th align=\"left\">%19</th><th align=\"right\">%20</th>"
+        "<th>%21</th><th align=\"right\">%22</th><th align=\"right\">%23</th><th align=\"right\">%24</th></tr></thead>"
+        "<tbody>%25</tbody></table>"
+        "<table class=\"totals\" align=\"right\" cellspacing=\"0\" cellpadding=\"4\">"
+        "<tr><td>%26</td><td align=\"right\">%27</td></tr>"
+        "<tr><td>%28</td><td align=\"right\">%29</td></tr>"
+        "<tr class=\"gross\"><td>%30</td><td align=\"right\">%31</td></tr>"
+        "</table></body></html>")
+        .arg(title, lblNumber, inv.invoiceNumber.toHtmlEscaped(),
+             lblKsef, inv.ksefNumber.toHtmlEscaped(),
+             lblIssue, inv.issueDate.toHtmlEscaped(),
+             lblDue, inv.dueDate.toHtmlEscaped(),
+             lblSeller, inv.sellerName.toHtmlEscaped(), inv.sellerNip.toHtmlEscaped(),
+             lblBuyer, inv.buyerName.toHtmlEscaped(), inv.buyerNip.toHtmlEscaped(),
+             lblBank, inv.bankAccount.toHtmlEscaped(),
+             lblLp, lblName, lblQty, lblUnit, lblUnitPrice, lblNet, lblVat, rows,
+             lblSummaryNet, formatMoney(inv.netAmount, inv.currency, language),
+             lblSummaryVat, formatMoney(inv.vatAmount, inv.currency, language),
+             lblSummaryGross, formatMoney(inv.grossAmount, inv.currency, language));
+}

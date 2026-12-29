@@ -20,7 +20,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool typing: addAccountDialog.opened || masterCertDialog.opened || onboardingDialog.opened || removeAccountDialog.opened || discoverNipsDialog.opened || searchField.activeFocus
+    readonly property bool typing: addAccountDialog.opened || masterCertDialog.opened || onboardingDialog.opened || removeAccountDialog.opened || renameAccountDialog.opened || discoverNipsDialog.opened || searchField.activeFocus || accountSearchField.activeFocus
     // Inspector tab: 0 = Preview, 1 = FA XML, 2 = UPO
     property int inspectorTab: 0
 
@@ -65,10 +65,14 @@ ApplicationWindow {
             return qsTr("Sync error: %1").arg(backend.lastEventArg)
         if (code === "account_added")
             return qsTr("Added account: %1").arg(backend.lastEventArg)
+        if (code === "account_renamed")
+            return qsTr("Renamed account: %1").arg(backend.lastEventArg)
         if (code === "cert_saved")
             return qsTr("Saved Master Certificate: %1").arg(backend.lastEventArg)
         if (code === "exported")
             return qsTr("Exported to %1").arg(backend.lastEventArg)
+        if (code === "printed")
+            return qsTr("Sent to printer: %1").arg(backend.lastEventArg)
         if (code === "demo_loaded")
             return qsTr("Demo workspace loaded")
         if (code === "update_available")
@@ -113,7 +117,20 @@ ApplicationWindow {
         }
     }
 
+    FileDialog {
+        id: pdfSaveDialog
+        title: qsTr("Save invoice as PDF")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "pdf"
+        nameFilters: [qsTr("PDF files (*.pdf)"), qsTr("All files (*)")]
+        onAccepted: {
+            if (backend.selectedInvoice.ksefNumber)
+                backend.exportInvoicePdf(backend.selectedInvoice.ksefNumber, translator.language, selectedFile)
+        }
+    }
+
     Shortcut { sequence: "Space"; enabled: !win.typing && !help.opened; onActivated: backend.syncAllAccounts() }
+    Shortcut { sequences: [StandardKey.Print]; enabled: !win.typing && !help.opened && !!backend.selectedInvoice.ksefNumber; onActivated: backend.printInvoice(backend.selectedInvoice.ksefNumber, translator.language) }
     Shortcut { sequence: "N"; enabled: !win.typing && !help.opened; onActivated: addAccountDialog.open() }
     Shortcut { sequence: "C"; enabled: !win.typing && !help.opened; onActivated: masterCertDialog.open() }
     Shortcut { sequence: "O"; enabled: !win.typing && !help.opened; onActivated: onboardingDialog.open() }
@@ -467,6 +484,15 @@ ApplicationWindow {
                             }
                         }
 
+                        TextField {
+                            id: accountSearchField
+                            objectName: "accountSearchField"
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Search properties or NIP...")
+                            text: backend.accountSearchQuery
+                            onTextChanged: backend.accountSearchQuery = text
+                        }
+
                         ListView {
                             id: accountList
                             objectName: "accountList"
@@ -573,7 +599,16 @@ ApplicationWindow {
                                 MouseArea {
                                     anchors.fill: parent
                                     anchors.rightMargin: 38
-                                    onClicked: backend.selectedAccountId = modelData.id
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onClicked: function(mouse) {
+                                        if (mouse.button === Qt.RightButton) {
+                                            accountContextMenu.targetId = modelData.id
+                                            accountContextMenu.targetName = modelData.name
+                                            accountContextMenu.popup()
+                                        } else {
+                                            backend.selectedAccountId = modelData.id
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -886,6 +921,20 @@ ApplicationWindow {
 
                             Item { Layout.fillWidth: true }
 
+                            Button {
+                                objectName: "printButton"
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                text: qsTr("Print")
+                                onClicked: backend.printInvoice(backend.selectedInvoice.ksefNumber, translator.language)
+                            }
+                            Button {
+                                objectName: "savePdfButton"
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                text: qsTr("Save PDF")
+                                onClicked: pdfSaveDialog.open()
+                            }
                             Button {
                                 flat: true
                                 Material.roundedScale: theme.radius
@@ -1393,6 +1442,77 @@ ApplicationWindow {
         }
     }
 
+    // Context Menu: Right-Click on a Managed Property
+    Menu {
+        id: accountContextMenu
+        objectName: "accountContextMenu"
+        property string targetId: ""
+        property string targetName: ""
+
+        MenuItem {
+            text: qsTr("Rename")
+            onTriggered: {
+                renameAccountDialog.targetId = accountContextMenu.targetId
+                renameAccountDialog.initialName = accountContextMenu.targetName
+                renameAccountDialog.open()
+            }
+        }
+        MenuItem {
+            text: qsTr("Sync account")
+            onTriggered: {
+                if (accountContextMenu.targetId.length > 0)
+                    backend.syncAccount(accountContextMenu.targetId)
+            }
+        }
+        MenuItem {
+            text: qsTr("Remove property")
+            onTriggered: {
+                removeAccountDialog.targetId = accountContextMenu.targetId
+                removeAccountDialog.targetName = accountContextMenu.targetName
+                removeAccountDialog.open()
+            }
+        }
+    }
+
+    // Dialog: Rename Managed Property
+    Dialog {
+        id: renameAccountDialog
+        objectName: "renameAccountDialog"
+        anchors.centerIn: Overlay.overlay
+        width: 420
+        modal: true
+        title: qsTr("Rename managed property")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || "#444"
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        property string targetId: ""
+        property string initialName: ""
+
+        onOpened: {
+            renameField.text = initialName
+            renameField.forceActiveFocus()
+            renameField.selectAll()
+        }
+
+        onAccepted: {
+            if (targetId.length > 0 && renameField.text.trim().length > 0)
+                backend.renameAccount(targetId, renameField.text)
+        }
+
+        TextField {
+            id: renameField
+            objectName: "renameField"
+            width: renameAccountDialog.availableWidth
+            placeholderText: qsTr("New property name")
+            onAccepted: renameAccountDialog.accept()
+        }
+    }
+
     // Dialog: Confirm Remove Managed Property
     Dialog {
         id: removeAccountDialog
@@ -1642,7 +1762,7 @@ ApplicationWindow {
                             font.pixelSize: 11
                             font.bold: true
                             color: theme.colors.yellow || "#eab308"
-                            text: qsTr("BETA software (v0.1.0-beta.5) — please test in Demo mode before production use.")
+                            text: qsTr("BETA software (v0.1.0-beta.6) — please test in Demo mode before production use.")
                         }
 
                         RowLayout {
@@ -1938,6 +2058,7 @@ ApplicationWindow {
             Label { text: qsTr("C — Configure Master Certificate Type 1") }
             Label { text: qsTr("O — Open setup wizard") }
             Label { text: qsTr("1 / 2 / 3 — Switch Preview / FA XML / UPO") }
+            Label { text: qsTr("Ctrl+P — Print selected invoice") }
             Label { text: qsTr("/ — Search invoices") }
             Label { text: qsTr("? — Toggle this help") }
             Label { text: qsTr("Q — Quit") }

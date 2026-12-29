@@ -21,6 +21,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString selectedAccountId READ selectedAccountId WRITE setSelectedAccountId NOTIFY stateChanged)
     Q_PROPERTY(QString selectedKsefNumber READ selectedKsefNumber WRITE setSelectedKsefNumber NOTIFY selectionChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY stateChanged)
+    Q_PROPERTY(QString accountSearchQuery READ accountSearchQuery WRITE setAccountSearchQuery NOTIFY stateChanged)
     Q_PROPERTY(QString directionFilter READ directionFilter WRITE setDirectionFilter NOTIFY stateChanged)
     Q_PROPERTY(QString statusFilter READ statusFilter WRITE setStatusFilter NOTIFY stateChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
@@ -57,6 +58,9 @@ public:
     QString searchQuery() const { return m_searchQuery; }
     void setSearchQuery(const QString &query);
 
+    QString accountSearchQuery() const { return m_accountSearchQuery; }
+    void setAccountSearchQuery(const QString &query);
+
     QString directionFilter() const { return m_directionFilter; }
     void setDirectionFilter(const QString &direction);
 
@@ -90,6 +94,7 @@ public:
     Q_INVOKABLE QString addAccount(const QString &name, const QString &nip, const QString &authMode,
                                    const QString &environment, const QString &ksefToken,
                                    const QString &expiryIso);
+    Q_INVOKABLE bool renameAccount(const QString &accountId, const QString &newName);
     Q_INVOKABLE bool removeAccount(const QString &accountId);
     Q_INVOKABLE bool configureMasterCert(const QString &label, const QString &ownerNip,
                                          const QString &certPem, const QString &privateKeyPem,
@@ -103,6 +108,9 @@ public:
     Q_INVOKABLE void setInvoiceStatus(const QString &ksefNumber, const QString &status);
     Q_INVOKABLE QString exportInvoiceHtml(const QString &ksefNumber, const QString &language,
                                           const QString &directory = {});
+    Q_INVOKABLE QString exportInvoicePdf(const QString &ksefNumber, const QString &language,
+                                         const QString &targetFileOrDir = {});
+    Q_INVOKABLE bool printInvoice(const QString &ksefNumber, const QString &language);
     Q_INVOKABLE QString exportInvoiceXml(const QString &ksefNumber, const QString &directory = {});
     Q_INVOKABLE QString exportUpoXml(const QString &ksefNumber, const QString &directory = {});
     Q_INVOKABLE void loadDemoWorkspace();
@@ -134,6 +142,7 @@ private:
     QString m_selectedAccountId;   // empty = all accounts
     QString m_selectedKsefNumber;
     QString m_searchQuery;
+    QString m_accountSearchQuery;
     QString m_directionFilter = QStringLiteral("all");
     QString m_statusFilter = QStringLiteral("all");
     int m_pendingSyncs = 0;

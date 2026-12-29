@@ -10,5 +10,6 @@ public:
     static bool parseFaXml(const QString &xml, KsefInvoice *out, QString *error = nullptr);
     static bool parseUpoXml(const QString &xml, KsefInvoice *out, QString *error = nullptr);
     static QString renderInvoiceHtml(const KsefInvoice &invoice, const QString &language = QStringLiteral("pl"));
+    static QString renderInvoicePrintHtml(const KsefInvoice &invoice, const QString &language = QStringLiteral("pl"));
     static QString prettyPrintXml(const QString &xml);
 };

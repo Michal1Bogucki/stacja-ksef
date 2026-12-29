@@ -1,6 +1,6 @@
 // ksefstation — one line on what it does.
 
-#include <QGuiApplication>
+#include <QApplication>
 #include <QIcon>
 #include <QKeySequence>
 #include <QQmlApplicationEngine>
@@ -15,9 +15,9 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
     app.setApplicationName("ksefstation");
-    app.setApplicationVersion("0.1.0-beta.5");
+    app.setApplicationVersion("0.1.0-beta.6");
 
     // Matches the window to ksefstation.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers

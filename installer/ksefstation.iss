@@ -2,7 +2,7 @@
 ; Primary language: Polish (Polski), secondary: English.
 
 #define MyAppName "Stacja KSeF (BETA)"
-#define MyAppVersion "0.1.0-beta.5"
+#define MyAppVersion "0.1.0-beta.6"
 #define MyAppPublisher "Stacja KSeF"
 #define MyAppExeName "ksefstation.exe"
 #define MySourceDir "..\dist\KSeFStation-Windows11-x64"

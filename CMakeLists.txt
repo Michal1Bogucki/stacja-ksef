@@ -12,7 +12,7 @@ endif()
 # Keep the KSeF Test environment out of end-user releases by default.
 option(KSEF_ENABLE_TEST_SERVER "Enable KSeF Test server (api-test.ksef.mf.gov.pl)" OFF)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Xml Qml Quick QuickControls2 Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Network Xml Qml Quick QuickControls2 Test)
 find_package(OpenSSL REQUIRED)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
@@ -24,7 +24,7 @@ target_include_directories(ksefstation_core PUBLIC src)
 target_compile_definitions(ksefstation_core PUBLIC
   KSEF_ENABLE_TEST_SERVER=$<BOOL:${KSEF_ENABLE_TEST_SERVER}>)
 target_link_libraries(ksefstation_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Network Qt6::Xml Qt6::Qml Qt6::Quick Qt6::QuickControls2
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::PrintSupport Qt6::Network Qt6::Xml Qt6::Qml Qt6::Quick Qt6::QuickControls2
   OpenSSL::Crypto)
 if(WIN32)
   target_link_libraries(ksefstation_core PUBLIC Crypt32)
