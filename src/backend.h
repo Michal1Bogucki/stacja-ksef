@@ -31,6 +31,7 @@ class Backend : public QObject {
     Q_PROPERTY(double unpaidGrossTotal READ unpaidGrossTotal NOTIFY stateChanged)
     Q_PROPERTY(QString lastEventCode READ lastEventCode NOTIFY eventChanged)
     Q_PROPERTY(QString lastEventArg READ lastEventArg NOTIFY eventChanged)
+    Q_PROPERTY(bool onboardingCompleted READ onboardingCompleted NOTIFY onboardingChanged)
 
 public:
     explicit Backend(const QString &vaultPath = {}, const QString &masterSecret = {},
@@ -65,6 +66,7 @@ public:
 
     QString lastEventCode() const { return m_lastEventCode; }
     QString lastEventArg() const { return m_lastEventArg; }
+    bool onboardingCompleted() const { return m_onboardingCompleted; }
 
     Q_INVOKABLE bool validateNip(const QString &nip) const;
     Q_INVOKABLE QString addAccount(const QString &name, const QString &nip, const QString &authMode,
@@ -82,12 +84,15 @@ public:
     Q_INVOKABLE QString exportInvoiceXml(const QString &ksefNumber, const QString &directory = {});
     Q_INVOKABLE QString exportUpoXml(const QString &ksefNumber, const QString &directory = {});
     Q_INVOKABLE void loadDemoWorkspace();
+    Q_INVOKABLE void startFreshWorkspace();
+    Q_INVOKABLE void completeOnboarding();
 
 signals:
     void stateChanged();
     void selectionChanged();
     void syncingChanged();
     void eventChanged();
+    void onboardingChanged();
 
 private:
     void persist();
@@ -108,6 +113,7 @@ private:
     QString m_directionFilter = QStringLiteral("all");
     QString m_statusFilter = QStringLiteral("all");
     int m_pendingSyncs = 0;
+    bool m_onboardingCompleted = false;
     QString m_lastEventCode;
     QString m_lastEventArg;
 };

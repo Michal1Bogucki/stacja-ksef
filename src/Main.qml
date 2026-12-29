@@ -19,9 +19,14 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool typing: addAccountDialog.opened || masterCertDialog.opened || searchField.activeFocus
+    readonly property bool typing: addAccountDialog.opened || masterCertDialog.opened || onboardingDialog.opened || searchField.activeFocus
     // Inspector tab: 0 = Preview, 1 = FA XML, 2 = UPO
     property int inspectorTab: 0
+
+    Component.onCompleted: {
+        if (!backend.onboardingCompleted)
+            onboardingDialog.open()
+    }
 
     function formatPln(amount, currency) {
         const lang = translator.language
@@ -71,6 +76,7 @@ ApplicationWindow {
     Shortcut { sequence: "Space"; enabled: !win.typing && !help.opened; onActivated: backend.syncAllAccounts() }
     Shortcut { sequence: "N"; enabled: !win.typing && !help.opened; onActivated: addAccountDialog.open() }
     Shortcut { sequence: "C"; enabled: !win.typing && !help.opened; onActivated: masterCertDialog.open() }
+    Shortcut { sequence: "O"; enabled: !win.typing && !help.opened; onActivated: onboardingDialog.open() }
     Shortcut { sequence: "1"; enabled: !win.typing && !help.opened; onActivated: win.inspectorTab = 0 }
     Shortcut { sequence: "2"; enabled: !win.typing && !help.opened; onActivated: win.inspectorTab = 1 }
     Shortcut { sequence: "3"; enabled: !win.typing && !help.opened; onActivated: win.inspectorTab = 2 }
@@ -178,6 +184,15 @@ ApplicationWindow {
                             verticalAlignment: Text.AlignVCenter
                             font.bold: true
                         }
+                    }
+
+                    Button {
+                        id: onboardingButton
+                        objectName: "onboardingButton"
+                        flat: true
+                        Material.roundedScale: theme.radius
+                        text: qsTr("Setup wizard")
+                        onClicked: onboardingDialog.open()
                     }
 
                     Button {
@@ -1176,6 +1191,396 @@ ApplicationWindow {
         }
     }
 
+    // First-Run Onboarding Wizard (3 steps)
+    Dialog {
+        id: onboardingDialog
+        objectName: "onboardingDialog"
+        anchors.centerIn: Overlay.overlay
+        width: 640
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        title: qsTr("Welcome to KSeF Station")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.accent
+            border.width: 1
+            radius: theme.radius
+        }
+
+        property int step: 0
+        property bool liveSetup: false
+
+        onOpened: {
+            step = 0
+            liveSetup = false
+            obCertLabel.text = backend.masterCert.label || ""
+            obCertNip.text = backend.masterCert.ownerNip || ""
+            obCertExpiry.text = backend.masterCert.expiryDate || ""
+            obCertPem.text = ""
+            obCertKey.text = ""
+            obAccName.text = ""
+            obAccNip.text = ""
+            obAccToken.text = ""
+            obAccAuth.currentIndex = 0
+            obAccEnv.currentIndex = 1
+        }
+
+        ColumnLayout {
+            width: onboardingDialog.availableWidth
+            spacing: 14
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            // Step Progress Indicator
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Repeater {
+                    model: [
+                        qsTr("1. Start"),
+                        qsTr("2. Certificate"),
+                        qsTr("3. First NIP")
+                    ]
+                    delegate: Rectangle {
+                        required property int index
+                        required property string modelData
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        radius: Math.min(4, theme.radius)
+                        color: onboardingDialog.step === index
+                               ? theme.accent
+                               : (onboardingDialog.step > index ? (theme.colors.selection || "#333")
+                                                                : (theme.colors.lighter_background || theme.background))
+
+                        Label {
+                            anchors.centerIn: parent
+                            text: modelData
+                            font.pixelSize: 12
+                            font.bold: onboardingDialog.step === index
+                            color: onboardingDialog.step === index ? theme.accentForeground : theme.foreground
+                        }
+                    }
+                }
+            }
+
+            StackLayout {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 590
+                Layout.preferredHeight: 375
+                clip: true
+                currentIndex: onboardingDialog.step
+
+                // Step 0: Welcome & Choose Demo vs Live Setup
+                Item {
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 12
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 14
+                            font.bold: true
+                            text: qsTr("Manage all property KSeF accounts from one screen — without repeated 2FA")
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            opacity: 0.85
+                            text: qsTr("KSeF 2.0 API allows one Master Certificate (Type 1) or encrypted KSeF tokens to synchronize invoices for every managed NIP automatically. All secrets stay encrypted locally with AES-256-GCM.")
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: modeCol.implicitHeight + 20
+                            radius: theme.radius
+                            color: theme.colors.lighter_background || theme.background
+                            border.color: !onboardingDialog.liveSetup ? theme.accent : (theme.colors.selection || "#444")
+
+                            ColumnLayout {
+                                id: modeCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 4
+                                RadioButton {
+                                    objectName: "onboardingDemoRadio"
+                                    Layout.fillWidth: true
+                                    checked: !onboardingDialog.liveSetup
+                                    text: qsTr("Quick start with Demo data (5 sample Polish properties)")
+                                    onClicked: onboardingDialog.liveSetup = false
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 32
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: 11
+                                    opacity: 0.75
+                                    text: qsTr("Explore unified invoices, FA(2) XML, UPO confirmations, and expiry alerts right away.")
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: liveCol.implicitHeight + 20
+                            radius: theme.radius
+                            color: theme.colors.lighter_background || theme.background
+                            border.color: onboardingDialog.liveSetup ? theme.accent : (theme.colors.selection || "#444")
+
+                            ColumnLayout {
+                                id: liveCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 4
+                                RadioButton {
+                                    objectName: "onboardingLiveRadio"
+                                    Layout.fillWidth: true
+                                    checked: onboardingDialog.liveSetup
+                                    text: qsTr("Configure my real KSeF 2.0 accounts (Test / Production)")
+                                    onClicked: onboardingDialog.liveSetup = true
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 32
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: 11
+                                    opacity: 0.75
+                                    text: qsTr("Start clean, set up your Master Certificate Type 1, and add your first property NIP.")
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: qsTr("Interface language:")
+                                font.pixelSize: 12
+                                opacity: 0.8
+                            }
+                            Button {
+                                flat: !translator.language.startsWith("pl")
+                                Material.roundedScale: theme.radius
+                                text: "Polski"
+                                onClicked: translator.setOverrideLanguage("pl")
+                            }
+                            Button {
+                                flat: translator.language.startsWith("pl")
+                                Material.roundedScale: theme.radius
+                                text: "English"
+                                onClicked: translator.setOverrideLanguage("en")
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+
+                // Step 1: Master Certificate Type 1 Setup
+                Item {
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            opacity: 0.85
+                            text: qsTr("One-time setup: each property grants permissions to your company NIP (in KSeF or via ZAW-FA). Then paste your single Master Certificate Type 1 below (valid up to 2 years, no 2FA).")
+                        }
+
+                        TextField {
+                            id: obCertLabel
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Certificate label (e.g. Property Manager Co.)")
+                        }
+
+                        TextField {
+                            id: obCertNip
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Property manager NIP (10 digits)")
+                        }
+
+                        Label {
+                            visible: obCertNip.text.length > 0 && !backend.validateNip(obCertNip.text)
+                            text: qsTr("Invalid Polish NIP checksum")
+                            color: theme.colors.red || "#ef4444"
+                            font.pixelSize: 11
+                        }
+
+                        TextField {
+                            id: obCertExpiry
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Expiry date YYYY-MM-DD (default: +2 years)")
+                        }
+
+                        TextField {
+                            id: obCertPem
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("X.509 Certificate PEM (optional for demo)")
+                        }
+
+                        TextField {
+                            id: obCertKey
+                            Layout.fillWidth: true
+                            echoMode: TextInput.Password
+                            placeholderText: qsTr("Private Key PEM (encrypted at rest)")
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+
+                // Step 2: Add First Property NIP
+                Item {
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            opacity: 0.85
+                            text: qsTr("Add your first managed property (NIP). You can add unlimited properties later with the N shortcut.")
+                        }
+
+                        TextField {
+                            id: obAccName
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Property / Entity name (e.g. WM ul. Kwiatowa 5)")
+                        }
+
+                        TextField {
+                            id: obAccNip
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("10-digit NIP")
+                        }
+
+                        Label {
+                            visible: obAccNip.text.length > 0 && !backend.validateNip(obAccNip.text)
+                            text: qsTr("Invalid Polish NIP checksum")
+                            color: theme.colors.red || "#ef4444"
+                            font.pixelSize: 11
+                        }
+
+                        ComboBox {
+                            id: obAccAuth
+                            Layout.fillWidth: true
+                            Material.roundedScale: theme.radius
+                            model: [
+                                qsTr("Master Certificate Type 1 (no 2FA, recommended)"),
+                                qsTr("Per-account KSeF Token (encrypted)")
+                            ]
+                        }
+
+                        ComboBox {
+                            id: obAccEnv
+                            Layout.fillWidth: true
+                            Material.roundedScale: theme.radius
+                            model: [
+                                qsTr("Demo / Mock mode (offline simulation)"),
+                                qsTr("KSeF Test (api-test.ksef.mf.gov.pl)"),
+                                qsTr("KSeF Production (api.ksef.mf.gov.pl)")
+                            ]
+                        }
+
+                        TextField {
+                            id: obAccToken
+                            Layout.fillWidth: true
+                            visible: obAccAuth.currentIndex === 1
+                            echoMode: TextInput.Password
+                            placeholderText: qsTr("KSeF Token (stored encrypted with AES-256-GCM)")
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+            }
+
+            // Wizard Footer Navigation
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Button {
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    text: qsTr("Skip")
+                    onClicked: {
+                        backend.completeOnboarding()
+                        onboardingDialog.close()
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    visible: onboardingDialog.step > 0
+                    Material.roundedScale: theme.radius
+                    text: qsTr("Back")
+                    onClicked: onboardingDialog.step -= 1
+                }
+
+                Button {
+                    id: onboardingNextButton
+                    objectName: "onboardingNextButton"
+                    highlighted: true
+                    leftPadding: 18
+                    rightPadding: 18
+                    Material.roundedScale: theme.radius
+                    background: Rectangle {
+                        implicitHeight: 36
+                        radius: theme.radius
+                        color: theme.accent
+                        opacity: onboardingNextButton.pressed ? 0.85 : 1.0
+                    }
+                    contentItem: Label {
+                        text: onboardingDialog.step === 0 && !onboardingDialog.liveSetup
+                              ? qsTr("Start with Demo")
+                              : (onboardingDialog.step < 2 ? qsTr("Next") : qsTr("Finish setup"))
+                        color: theme.accentForeground
+                        font.bold: true
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: {
+                        if (onboardingDialog.step === 0) {
+                            if (!onboardingDialog.liveSetup) {
+                                backend.loadDemoWorkspace()
+                                backend.completeOnboarding()
+                                onboardingDialog.close()
+                            } else {
+                                backend.startFreshWorkspace()
+                                onboardingDialog.step = 1
+                            }
+                        } else if (onboardingDialog.step === 1) {
+                            if (obCertLabel.text.trim().length > 0 && backend.validateNip(obCertNip.text)) {
+                                backend.configureMasterCert(obCertLabel.text, obCertNip.text,
+                                                            obCertPem.text, obCertKey.text, obCertExpiry.text)
+                            }
+                            onboardingDialog.step = 2
+                        } else {
+                            if (obAccName.text.trim().length > 0 && backend.validateNip(obAccNip.text)) {
+                                const auth = obAccAuth.currentIndex === 0 ? "master_cert" : "ksef_token"
+                                const envs = ["demo", "test", "prod"]
+                                backend.addAccount(obAccName.text, obAccNip.text, auth,
+                                                   envs[obAccEnv.currentIndex] || "test", obAccToken.text, "")
+                            }
+                            backend.completeOnboarding()
+                            onboardingDialog.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Keyboard Shortcuts Help Overlay
     Popup {
         id: help
@@ -1200,6 +1605,7 @@ ApplicationWindow {
             Label { text: qsTr("Space — Sync all KSeF accounts") }
             Label { text: qsTr("N — Add managed property (NIP)") }
             Label { text: qsTr("C — Configure Master Certificate Type 1") }
+            Label { text: qsTr("O — Open setup wizard") }
             Label { text: qsTr("1 / 2 / 3 — Switch Preview / FA XML / UPO") }
             Label { text: qsTr("/ — Search invoices") }
             Label { text: qsTr("? — Toggle this help") }

@@ -166,13 +166,13 @@ void Translator::reload() {
     QString language;
     if (!overrideLang.isEmpty()) {
         language = overrideLang;
-    } else if (QFileInfo::exists(m_languageFile) || m_explicitLanguageFile) {
+    } else if (m_explicitLanguageFile
+               || (!qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT") && QFileInfo::exists(m_languageFile))) {
         language = readLanguage(m_languageFile);
     } else {
-        // On Windows 11 (or Linux without Omarchy), follow the OS system locale
-        // (e.g. Polish Windows automatically launches in Polish "pl").
-        const QString sys = QLocale::system().bcp47Name();
-        language = sys.isEmpty() ? QStringLiteral("pl") : sys;
+        // Polish ("pl") is the primary default language of Stacja KSeF across
+        // Windows 11 and Linux, unless the user explicitly switches in-app.
+        language = QStringLiteral("pl");
     }
     if (language == this->language())
         return;

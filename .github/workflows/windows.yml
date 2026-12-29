@@ -1,4 +1,4 @@
-name: Windows 11 Build
+name: Windows 11 Build & Installer
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build & Package Windows 11 (x64)
+    name: Build Installer & Portable Package (Windows 11 x64)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +24,7 @@ jobs:
           target: "desktop"
           arch: "win64_msvc2022_64"
 
-      - name: Locate OpenSSL
+      - name: Locate OpenSSL & Inno Setup 6
         shell: pwsh
         run: |
           $ssl = "C:\Program Files\OpenSSL-Win64"
@@ -33,14 +33,24 @@ jobs:
           }
           "OPENSSL_ROOT_DIR=$ssl" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Build, Test, and Bundle Portable Windows 11 App
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y
+          }
+
+      - name: Build, Test, Bundle ZIP & Compile Polish Installer
         shell: pwsh
         run: |
-          $env:PATH = "$env:Qt6_DIR\bin;$env:OPENSSL_ROOT_DIR\bin;$env:PATH"
+          $env:PATH = "$env:Qt6_DIR\bin;$env:OPENSSL_ROOT_DIR\bin;${env:ProgramFiles(x86)}\Inno Setup 6;$env:PATH"
           .\scripts\build-windows.ps1 -QtDir $env:Qt6_DIR -OpenSslRoot $env:OPENSSL_ROOT_DIR
+
+      - name: Upload Windows 11 Polish Installer (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: StacjaKSeF-Windows11-Installer
+          path: dist/StacjaKSeF-Setup-*.exe
 
       - name: Upload Windows 11 Portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: KSeFStation-Windows11-x64
+          name: KSeFStation-Windows11-x64-Portable
           path: dist/KSeFStation-Windows11-x64.zip

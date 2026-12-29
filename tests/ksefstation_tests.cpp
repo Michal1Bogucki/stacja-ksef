@@ -254,6 +254,14 @@ private slots:
         // Workflow status update persists.
         backend.setInvoiceStatus(ksefNum, "paid");
         QCOMPARE(backend.selectedInvoice().value("status").toString(), QString("paid"));
+
+        // Onboarding completion persists across reloads.
+        QVERIFY(!backend.onboardingCompleted());
+        backend.completeOnboarding();
+        QVERIFY(backend.onboardingCompleted());
+
+        Backend reloaded(dir.filePath("vault.json"), "secret", true);
+        QVERIFY(reloaded.onboardingCompleted());
     }
 
     void themeFallsBack() {
@@ -424,6 +432,14 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Verify onboarding opens on first launch, then completes and unlocks shortcuts.
+        auto *onboarding = window->findChild<QObject *>("onboardingDialog");
+        QVERIFY(onboarding);
+        QTRY_VERIFY(onboarding->property("opened").toBool());
+        backend.completeOnboarding();
+        QMetaObject::invokeMethod(onboarding, "close");
+        QTRY_VERIFY(!onboarding->property("visible").toBool());
 
         // Verify accent foreground contrast on the Sync All button.
         auto *syncBtn = item(window->contentItem(), "syncAllButton");

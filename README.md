@@ -23,7 +23,8 @@ Szczegółowa analiza techniczna znajduje się w [docs/KSEF_AUTH_RESEARCH.md](do
 - **Wspólna skrzynka odbiorcza faktur** dla wszystkich nieruchomości z wyszukiwaniem oraz filtrowaniem (typ: kosztowe/sprzedażowe, status: Nowa / Zatwierdzona / Opłacona).
 - **Podgląd faktur FA(2)/FA(3)**, surowy podgląd **XML FA** oraz **UPO** (numer referencyjny sesji, data przyjęcia, skrót SHA-256) wraz z eksportem do HTML, XML i UPO XML.
 - **Środowiska KSeF**: Tryb **Demo** (offline z przykładowymi polskimi wspólnotami), **KSeF Test** (`api-test.ksef.mf.gov.pl`) oraz **KSeF Produkcja** (`api.ksef.mf.gov.pl`).
-- **Pełna obsługa języka polskiego (`PL`) i angielskiego (`EN`)** — automatycznie podąża za językiem systemu Omarchy oraz pozwala przełączyć język w górnym pasku.
+- **Kreator pierwszego uruchomienia (Onboarding):** 3-krokowy kreator w języku polskim prowadzi przy pierwszym starcie przez wybór trybu Demo lub konfigurację własnego Certyfikatu Głównego (Typ 1) i pierwszego NIP-u wspólnoty (można go też otworzyć ponownie skrótem `O`).
+- **Pełna obsługa języka polskiego (`PL`) jako domyślnego** oraz opcjonalnego angielskiego (`EN`) — przełącznik w górnym pasku zapamiętuje wybór.
 
 ## Skróty klawiszowe
 
@@ -32,6 +33,7 @@ Szczegółowa analiza techniczna znajduje się w [docs/KSEF_AUTH_RESEARCH.md](do
 | `Spacja` | Synchronizuj wszystkie konta KSeF bez 2FA |
 | `N` | Dodaj zarządzany podmiot (NIP) |
 | `C` | Konfiguruj główny certyfikat KSeF (Typ 1) |
+| `O` | Otwórz kreator pierwszego uruchomienia |
 | `1` / `2` / `3` | Przełącz zakładkę: Podgląd / XML FA / UPO |
 | `/` | Szukaj faktur |
 | `?` | Pokaż lub ukryj skróty klawiszowe |
@@ -42,15 +44,19 @@ Szczegółowa analiza techniczna znajduje się w [docs/KSEF_AUTH_RESEARCH.md](do
 - **Windows 11 (x64):** Natywne wsparcie motywu jasnego/ciemnego Windows 11, zaokrąglonych narożników, szyfrowanego sejfu powiązanego z `MachineGuid`, automatycznego wykrywania języka polskiego (`pl-PL`) oraz spakowanego pliku `ksefstation.exe` z ikoną (bez okna konsoli).
 - **Linux / Omarchy:** Natywna integracja z motywem Omarchy, zaokrągleniem okien Hyprland i językiem systemu.
 
-## Budowanie na Windows 11
+## Instalator i budowanie na Windows 11
 
-Wymagania: Visual Studio 2022 (C++ Desktop), **Qt 6** (`msvc2022_64`), **CMake**, **OpenSSL 3 (Win64)**.
+Wymagania: Visual Studio 2022 (C++ Desktop), **Qt 6** (`msvc2022_64`), **CMake**, **OpenSSL 3 (Win64)** oraz **Inno Setup 6** (opcjonalnie, do wygenerowania instalatora `.exe`).
 
 ```powershell
 .\scripts\build-windows.ps1 -QtDir "C:\Qt\6.8.3\msvc2022_64" -OpenSslRoot "C:\Program Files\OpenSSL-Win64"
 ```
 
-Skrypt buduje wersję Release, uruchamia testy automatyczne i tworzy gotową paczkę przenośną `dist\KSeFStation-Windows11-x64.zip` (zawierającą `ksefstation.exe` oraz wszystkie wymagane biblioteki DLL — wystarczy rozpakować i uruchomić). Dodatkowo workflow GitHub Actions ([.github/workflows/windows.yml](.github/workflows/windows.yml)) buduje i publikuje gotowy artefakt `KSeFStation-Windows11-x64.zip` automatycznie na `windows-latest`.
+Skrypt buduje wersję Release, uruchamia testy automatyczne i generuje:
+- **Polski instalator Windows 11:** `dist\StacjaKSeF-Setup-0.1.0-x64.exe` (skrypt [installer/ksefstation.iss](installer/ksefstation.iss), domyślny język: **Polski**, skróty w Menu Start i na pulpicie, deinstalator w *Zainstalowane aplikacje*).
+- **Paczkę przenośną (Portable ZIP):** `dist\KSeFStation-Windows11-x64.zip`.
+
+Workflow GitHub Actions ([.github/workflows/windows.yml](.github/workflows/windows.yml)) buduje oba artefakty automatycznie na `windows-latest`.
 
 ## Budowanie i testy (Linux)
 

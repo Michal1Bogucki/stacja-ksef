@@ -77,7 +77,7 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
         emit stateChanged();
     });
 
-    m_vault.load(&m_masterCert, &m_accounts, &m_invoices);
+    m_vault.load(&m_masterCert, &m_accounts, &m_invoices, &m_onboardingCompleted);
     if (m_accounts.isEmpty() && loadDemoIfEmpty) {
         KsefClient::buildDemoWorkspace(&m_masterCert, &m_accounts, &m_invoices);
         persist();
@@ -463,8 +463,30 @@ void Backend::loadDemoWorkspace() {
     emit selectionChanged();
 }
 
+void Backend::startFreshWorkspace() {
+    m_masterCert = MasterCertificate{};
+    m_accounts.clear();
+    m_invoices.clear();
+    m_selectedAccountId.clear();
+    m_selectedKsefNumber.clear();
+    m_searchQuery.clear();
+    m_directionFilter = QStringLiteral("all");
+    m_statusFilter = QStringLiteral("all");
+    persist();
+    emit stateChanged();
+    emit selectionChanged();
+}
+
+void Backend::completeOnboarding() {
+    if (m_onboardingCompleted)
+        return;
+    m_onboardingCompleted = true;
+    persist();
+    emit onboardingChanged();
+}
+
 void Backend::persist() {
-    m_vault.save(m_masterCert, m_accounts, m_invoices);
+    m_vault.save(m_masterCert, m_accounts, m_invoices, m_onboardingCompleted);
 }
 
 void Backend::ensureValidSelection() {

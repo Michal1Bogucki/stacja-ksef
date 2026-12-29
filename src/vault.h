@@ -88,9 +88,10 @@ public:
 
     QString storagePath() const { return m_storagePath; }
     bool load(MasterCertificate *cert, QVector<KsefAccount> *accounts, QVector<KsefInvoice> *invoices,
-              QString *error = nullptr) const;
+              bool *onboardingCompleted = nullptr, QString *error = nullptr) const;
     bool save(const MasterCertificate &cert, const QVector<KsefAccount> &accounts,
-              const QVector<KsefInvoice> &invoices, QString *error = nullptr) const;
+              const QVector<KsefInvoice> &invoices, bool onboardingCompleted = true,
+              QString *error = nullptr) const;
 
     // Symmetric encryption for secrets stored at rest in the local vault.
     QString encryptSecret(const QString &plaintext) const;

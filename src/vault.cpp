@@ -358,10 +358,12 @@ QByteArray Vault::buildAndSignAuthRequest(const QString &challenge, const QStrin
 }
 
 bool Vault::load(MasterCertificate *cert, QVector<KsefAccount> *accounts, QVector<KsefInvoice> *invoices,
-                 QString *error) const {
+                 bool *onboardingCompleted, QString *error) const {
     QFile file(m_storagePath);
-    if (!file.exists())
+    if (!file.exists()) {
+        if (onboardingCompleted) *onboardingCompleted = false;
         return true;
+    }
     if (!file.open(QIODevice::ReadOnly)) {
         if (error) *error = file.errorString();
         return false;
@@ -375,6 +377,8 @@ bool Vault::load(MasterCertificate *cert, QVector<KsefAccount> *accounts, QVecto
     }
 
     const QJsonObject root = doc.object();
+    if (onboardingCompleted)
+        *onboardingCompleted = root.value("onboardingCompleted").toBool(false);
     if (cert) {
         const QJsonObject c = root.value("masterCertificate").toObject();
         cert->configured = c.value("configured").toBool(false);
@@ -453,7 +457,7 @@ bool Vault::load(MasterCertificate *cert, QVector<KsefAccount> *accounts, QVecto
 }
 
 bool Vault::save(const MasterCertificate &cert, const QVector<KsefAccount> &accounts,
-                 const QVector<KsefInvoice> &invoices, QString *error) const {
+                 const QVector<KsefInvoice> &invoices, bool onboardingCompleted, QString *error) const {
     const QFileInfo info(m_storagePath);
     if (!QDir().mkpath(info.absolutePath())) {
         if (error) *error = QStringLiteral("Unable to create vault directory");
@@ -529,6 +533,7 @@ bool Vault::save(const MasterCertificate &cert, const QVector<KsefAccount> &acco
 
     QJsonObject root;
     root["version"] = 1;
+    root["onboardingCompleted"] = onboardingCompleted;
     root["masterCertificate"] = certObj;
     root["accounts"] = accArr;
     root["invoices"] = invArr;
