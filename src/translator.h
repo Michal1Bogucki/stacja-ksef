@@ -40,6 +40,7 @@ private:
     void reload();
 
     QString m_languageFile;
+    bool m_explicitLanguageFile = false;
     QString m_catalogDirectory;
     // A translation, and the language whose catalog it came from, so a
     // counted string falling back to English takes English plural rules.

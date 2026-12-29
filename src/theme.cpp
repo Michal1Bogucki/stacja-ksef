@@ -4,10 +4,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <cmath>
 
 namespace {
@@ -16,12 +18,56 @@ namespace {
 const QHash<QString, QColor> &fallbackColors() {
     static const QHash<QString, QColor> colors{
         {"accent", QColor("#FFD60A")},  {"background", QColor("#0e0e10")}, {"foreground", QColor("#e6e6e9")},
+        {"lighter_background", QColor("#18181b")},
         {"selection", QColor("#3a3a40")}, {"muted", QColor("#5c5c66")},    {"red", QColor("#f7768e")},
         {"green", QColor("#9ece6a")},   {"yellow", QColor("#e0af68")},     {"orange", QColor("#ff9e64")},
         {"blue", QColor("#7aa2f7")},    {"magenta", QColor("#bb9af7")},    {"cyan", QColor("#7dcfff")},
     };
     return colors;
 }
+
+#ifdef Q_OS_WIN
+Theme::Palette windowsSystemPalette() {
+    Theme::Palette palette;
+    const auto scheme = QGuiApplication::styleHints() ? QGuiApplication::styleHints()->colorScheme()
+                                                      : Qt::ColorScheme::Dark;
+    palette.light = (scheme == Qt::ColorScheme::Light);
+    if (palette.light) {
+        palette.colors = {
+            {"accent", QColor("#0067c0")},
+            {"background", QColor("#f3f3f3")},
+            {"lighter_background", QColor("#ffffff")},
+            {"foreground", QColor("#1a1a1a")},
+            {"selection", QColor("#dce8f7")},
+            {"muted", QColor("#666666")},
+            {"red", QColor("#c42b1c")},
+            {"green", QColor("#0f7b0f")},
+            {"yellow", QColor("#9d5d00")},
+            {"orange", QColor("#ca5010")},
+            {"blue", QColor("#0067c0")},
+            {"magenta", QColor("#881798")},
+            {"cyan", QColor("#0078d4")},
+        };
+    } else {
+        palette.colors = {
+            {"accent", QColor("#60cdff")},
+            {"background", QColor("#1c1c1e")},
+            {"lighter_background", QColor("#252528")},
+            {"foreground", QColor("#f3f3f3")},
+            {"selection", QColor("#334155")},
+            {"muted", QColor("#9ca3af")},
+            {"red", QColor("#f87171")},
+            {"green", QColor("#4ade80")},
+            {"yellow", QColor("#facc15")},
+            {"orange", QColor("#fb923c")},
+            {"blue", QColor("#60cdff")},
+            {"magenta", QColor("#c084fc")},
+            {"cyan", QColor("#22d3ee")},
+        };
+    }
+    return palette;
+}
+#endif
 
 // Older and hand-made themes name some colors differently. Each key takes the
 // first of its other names the theme has, in the order omarchy-theme-color
@@ -104,6 +150,14 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     });
     if (!events.isEmpty())
         m_events.connectToServer(events, QIODevice::ReadOnly);
+#ifdef Q_OS_WIN
+    if (directory.isEmpty()) {
+        // Windows 11 uses rounded corners and announces Dark/Light mode live.
+        m_radius = 6;
+        if (auto *hints = QGuiApplication::styleHints())
+            connect(hints, &QStyleHints::colorSchemeChanged, this, &Theme::reload);
+    }
+#endif
     refreshRounding();
     reload();
 }
@@ -195,8 +249,12 @@ void Theme::reload() {
     // re-arm after every change. Watching the nearest existing ancestor means
     // installing Omarchy later works without restarting the app.
     QString ancestor = m_directory;
-    while (!QFileInfo::exists(ancestor) && ancestor != "/")
-        ancestor = QFileInfo(ancestor).absolutePath();
+    while (!QFileInfo::exists(ancestor)) {
+        const QString parent = QFileInfo(ancestor).absolutePath();
+        if (parent == ancestor || parent.isEmpty())
+            break;
+        ancestor = parent;
+    }
     QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
                            m_directory + "/theme", m_directory + "/theme/colors.toml"};
     candidates.removeDuplicates();
@@ -204,7 +262,11 @@ void Theme::reload() {
         if (QFileInfo::exists(path))
             m_watcher.addPath(path);
 
-    const Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
+    Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
+#ifdef Q_OS_WIN
+    if (palette.colors.isEmpty() && m_directory == QDir::homePath() + "/.local/state/omarchy/current")
+        palette = windowsSystemPalette();
+#endif
     const bool light = palette.colors.isEmpty() ? false : palette.light;
     if (palette.colors != m_colors || light != m_light) {
         m_colors = palette.colors;

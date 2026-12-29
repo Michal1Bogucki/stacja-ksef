@@ -7,7 +7,7 @@
 namespace {
 
 QString formatMoney(double value, const QString &currency, const QString &language) {
-    const QLocale locale(language == QStringLiteral("pl") ? QLocale::Polish : QLocale::English);
+    const QLocale locale(language.startsWith(QStringLiteral("pl")) ? QLocale::Polish : QLocale::English);
     return locale.toString(value, 'f', 2) + QStringLiteral(" ") + currency;
 }
 
@@ -166,7 +166,7 @@ QString FaParser::prettyPrintXml(const QString &xml) {
 }
 
 QString FaParser::renderInvoiceHtml(const KsefInvoice &inv, const QString &language) {
-    const bool pl = (language == QStringLiteral("pl"));
+    const bool pl = language.startsWith(QStringLiteral("pl"));
     const QString title = pl ? QStringLiteral("Faktura ustrukturyzowana KSeF") : QStringLiteral("KSeF Structured Invoice");
     const QString lblNumber = pl ? QStringLiteral("Numer faktury") : QStringLiteral("Invoice Number");
     const QString lblKsef = pl ? QStringLiteral("Numer KSeF") : QStringLiteral("KSeF Number");

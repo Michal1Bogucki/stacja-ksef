@@ -37,7 +37,22 @@ Szczegółowa analiza techniczna znajduje się w [docs/KSEF_AUTH_RESEARCH.md](do
 | `?` | Pokaż lub ukryj skróty klawiszowe |
 | `Q` | Zakończ aplikację |
 
-## Budowanie i testy
+## Obsługa systemów operacyjnych
+
+- **Windows 11 (x64):** Natywne wsparcie motywu jasnego/ciemnego Windows 11, zaokrąglonych narożników, szyfrowanego sejfu powiązanego z `MachineGuid`, automatycznego wykrywania języka polskiego (`pl-PL`) oraz spakowanego pliku `ksefstation.exe` z ikoną (bez okna konsoli).
+- **Linux / Omarchy:** Natywna integracja z motywem Omarchy, zaokrągleniem okien Hyprland i językiem systemu.
+
+## Budowanie na Windows 11
+
+Wymagania: Visual Studio 2022 (C++ Desktop), **Qt 6** (`msvc2022_64`), **CMake**, **OpenSSL 3 (Win64)**.
+
+```powershell
+.\scripts\build-windows.ps1 -QtDir "C:\Qt\6.8.3\msvc2022_64" -OpenSslRoot "C:\Program Files\OpenSSL-Win64"
+```
+
+Skrypt buduje wersję Release, uruchamia testy automatyczne i tworzy gotową paczkę przenośną `dist\KSeFStation-Windows11-x64.zip` (zawierającą `ksefstation.exe` oraz wszystkie wymagane biblioteki DLL — wystarczy rozpakować i uruchomić). Dodatkowo workflow GitHub Actions ([.github/workflows/windows.yml](.github/workflows/windows.yml)) buduje i publikuje gotowy artefakt `KSeFStation-Windows11-x64.zip` automatycznie na `windows-latest`.
+
+## Budowanie i testy (Linux)
 
 ```bash
 ./bin/build

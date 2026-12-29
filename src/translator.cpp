@@ -9,11 +9,19 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QSettings>
 
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
       m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),
+      m_explicitLanguageFile(!languageFile.isEmpty()),
       m_catalogDirectory(catalogDirectory) {
+    if (!m_explicitLanguageFile) {
+        QSettings settings("KSeFStation", "ksefstation");
+        const QString saved = settings.value("language").toString().trimmed();
+        if (!saved.isEmpty())
+            m_overrideLanguage = saved;
+    }
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
@@ -28,9 +36,17 @@ QString Translator::language() const {
 }
 
 void Translator::setOverrideLanguage(const QString &code) {
+    const QString trimmed = code.trimmed();
     {
         QWriteLocker locker(&m_lock);
-        m_overrideLanguage = code.trimmed();
+        m_overrideLanguage = trimmed;
+    }
+    if (!m_explicitLanguageFile) {
+        QSettings settings("KSeFStation", "ksefstation");
+        if (trimmed.isEmpty())
+            settings.remove("language");
+        else
+            settings.setValue("language", trimmed);
     }
     reload();
 }
@@ -130,9 +146,14 @@ void Translator::reload() {
     // first pick creates it, and maybe its directory; watch the nearest
     // existing directory too and re-arm every time.
     QString directory = QFileInfo(m_languageFile).absolutePath();
-    while (!QFileInfo::exists(directory) && directory != "/")
-        directory = QFileInfo(directory).absolutePath();
-    m_watcher.addPath(directory);
+    while (!QFileInfo::exists(directory)) {
+        const QString parent = QFileInfo(directory).absolutePath();
+        if (parent == directory || parent.isEmpty())
+            break;
+        directory = parent;
+    }
+    if (!directory.isEmpty() && QFileInfo::exists(directory))
+        m_watcher.addPath(directory);
     if (QFileInfo::exists(m_languageFile))
         m_watcher.addPath(m_languageFile);
 
@@ -142,7 +163,17 @@ void Translator::reload() {
         QReadLocker locker(&m_lock);
         overrideLang = m_overrideLanguage;
     }
-    const QString language = overrideLang.isEmpty() ? readLanguage(m_languageFile) : overrideLang;
+    QString language;
+    if (!overrideLang.isEmpty()) {
+        language = overrideLang;
+    } else if (QFileInfo::exists(m_languageFile) || m_explicitLanguageFile) {
+        language = readLanguage(m_languageFile);
+    } else {
+        // On Windows 11 (or Linux without Omarchy), follow the OS system locale
+        // (e.g. Polish Windows automatically launches in Polish "pl").
+        const QString sys = QLocale::system().bcp47Name();
+        language = sys.isEmpty() ? QStringLiteral("pl") : sys;
+    }
     if (language == this->language())
         return;
 

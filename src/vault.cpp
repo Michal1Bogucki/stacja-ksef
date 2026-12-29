@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QSysInfo>
 
 #include <openssl/bio.h>
 #include <openssl/evp.h>
@@ -30,12 +31,13 @@ QString defaultVaultPath() {
 }
 
 QByteArray defaultMachineSecret() {
-    // Derived from local machine-id + app salt when no custom passphrase is set,
-    // keeping secrets encrypted at rest without prompting on every launch.
-    QFile machineId("/etc/machine-id");
+    // Derived from the OS machine ID (Windows MachineGuid / Linux machine-id)
+    // plus an app salt when no custom passphrase is set, keeping secrets
+    // encrypted at rest across both Windows 11 and Linux.
     QByteArray seed = "ksefstation-local-vault-v1:";
-    if (machineId.open(QIODevice::ReadOnly))
-        seed += machineId.readAll().trimmed();
+    const QByteArray machineId = QSysInfo::machineUniqueId();
+    if (!machineId.isEmpty())
+        seed += machineId;
     else
         seed += QDir::homePath().toUtf8();
     return QCryptographicHash::hash(seed, QCryptographicHash::Sha256);
