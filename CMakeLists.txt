@@ -21,6 +21,9 @@ target_include_directories(ksefstation_core PUBLIC src)
 target_link_libraries(ksefstation_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Xml Qt6::Qml Qt6::Quick Qt6::QuickControls2
   OpenSSL::Crypto)
+if(WIN32)
+  target_link_libraries(ksefstation_core PUBLIC Crypt32)
+endif()
 
 if(MSVC)
   # /utf-8 is required on Windows so Polish UTF-8 string literals compile cleanly.

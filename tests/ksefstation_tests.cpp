@@ -180,7 +180,11 @@ private slots:
         Vault vault(dir.filePath("vault.json"), "test-master-passphrase");
         const QString secret = "20261229-TOKEN-SECRET-XYZ";
         const QString encrypted = vault.encryptSecret(secret);
+#ifdef Q_OS_WIN
+        QVERIFY(encrypted.startsWith("enc:dpapi:v1:"));
+#else
         QVERIFY(encrypted.startsWith("enc:v1:"));
+#endif
         QVERIFY(!encrypted.contains(secret));
         QCOMPARE(vault.decryptSecret(encrypted), secret);
 

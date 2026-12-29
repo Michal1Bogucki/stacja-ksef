@@ -17,6 +17,11 @@
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <dpapi.h>
+#endif
+
 namespace {
 
 constexpr int kSaltBytes = 16;
@@ -118,6 +123,22 @@ QString Vault::encryptSecret(const QString &plaintext) const {
     if (plaintext.isEmpty())
         return {};
 
+#ifdef Q_OS_WIN
+    const QByteArray plain = plaintext.toUtf8();
+    DATA_BLOB inBlob{static_cast<DWORD>(plain.size()),
+                     reinterpret_cast<BYTE *>(const_cast<char *>(plain.constData()))};
+    DATA_BLOB entropyBlob{static_cast<DWORD>(m_masterSecret.size()),
+                          reinterpret_cast<BYTE *>(const_cast<char *>(m_masterSecret.constData()))};
+    DATA_BLOB outBlob{0, nullptr};
+    if (!CryptProtectData(&inBlob, L"Stacja KSeF Vault Secret", &entropyBlob, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+        return {};
+    }
+    const QByteArray protectedBytes(reinterpret_cast<const char *>(outBlob.pbData),
+                                    static_cast<qsizetype>(outBlob.cbData));
+    LocalFree(outBlob.pbData);
+    return QStringLiteral("enc:dpapi:v1:") + QString::fromLatin1(protectedBytes.toBase64());
+#else
     unsigned char salt[kSaltBytes];
     unsigned char iv[kIvBytes];
     if (RAND_bytes(salt, kSaltBytes) != 1 || RAND_bytes(iv, kIvBytes) != 1)
@@ -162,11 +183,35 @@ QString Vault::encryptSecret(const QString &plaintext) const {
     packed.append(reinterpret_cast<const char *>(tag), kTagBytes);
     packed.append(cipher);
     return QStringLiteral("enc:v1:") + QString::fromLatin1(packed.toBase64());
+#endif
 }
 
 QString Vault::decryptSecret(const QString &ciphertext) const {
     if (ciphertext.isEmpty())
         return {};
+
+#ifdef Q_OS_WIN
+    if (ciphertext.startsWith(QStringLiteral("enc:dpapi:v1:"))) {
+        const QByteArray protectedBytes = QByteArray::fromBase64(ciphertext.mid(13).toLatin1());
+        if (protectedBytes.isEmpty())
+            return {};
+        DATA_BLOB inBlob{static_cast<DWORD>(protectedBytes.size()),
+                         reinterpret_cast<BYTE *>(const_cast<char *>(protectedBytes.constData()))};
+        DATA_BLOB entropyBlob{static_cast<DWORD>(m_masterSecret.size()),
+                              reinterpret_cast<BYTE *>(const_cast<char *>(m_masterSecret.constData()))};
+        DATA_BLOB outBlob{0, nullptr};
+        if (!CryptUnprotectData(&inBlob, nullptr, &entropyBlob, nullptr, nullptr,
+                                CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+            return {};
+        }
+        const QString decrypted = QString::fromUtf8(reinterpret_cast<const char *>(outBlob.pbData),
+                                                    static_cast<qsizetype>(outBlob.cbData));
+        OPENSSL_cleanse(outBlob.pbData, outBlob.cbData);
+        LocalFree(outBlob.pbData);
+        return decrypted;
+    }
+#endif
+
     if (!ciphertext.startsWith(QStringLiteral("enc:v1:")))
         return ciphertext;
 
