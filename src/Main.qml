@@ -19,7 +19,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool typing: addAccountDialog.opened || masterCertDialog.opened || onboardingDialog.opened || searchField.activeFocus
+    readonly property bool typing: addAccountDialog.opened || masterCertDialog.opened || onboardingDialog.opened || removeAccountDialog.opened || searchField.activeFocus
     // Inspector tab: 0 = Preview, 1 = FA XML, 2 = UPO
     property int inspectorTab: 0
 
@@ -70,6 +70,10 @@ ApplicationWindow {
             return qsTr("Exported to %1").arg(backend.lastEventArg)
         if (code === "demo_loaded")
             return qsTr("Demo workspace loaded")
+        if (code === "update_available")
+            return qsTr("Update available: %1").arg(backend.lastEventArg)
+        if (code === "up_to_date")
+            return qsTr("App is up to date (%1)").arg(backend.lastEventArg)
         return ""
     }
 
@@ -204,6 +208,21 @@ ApplicationWindow {
                     }
 
                     Button {
+                        id: updateButton
+                        objectName: "updateButton"
+                        flat: !backend.updateAvailable
+                        highlighted: backend.updateAvailable
+                        enabled: !backend.updateChecking
+                        Material.roundedScale: theme.radius
+                        text: backend.updateChecking
+                              ? qsTr("Checking...")
+                              : (backend.updateAvailable
+                                 ? qsTr("Update %1").arg(backend.latestVersion)
+                                 : qsTr("Updates"))
+                        onClicked: backend.updateAvailable ? backend.openUpdateDownload() : backend.checkForUpdates()
+                    }
+
+                    Button {
                         id: onboardingButton
                         objectName: "onboardingButton"
                         flat: true
@@ -235,6 +254,46 @@ ApplicationWindow {
                     anchors.bottom: parent.bottom
                     height: 1
                     color: theme.colors.selection || "#333"
+                }
+            }
+
+            // Full Error Detail Banner (never hides failures)
+            Rectangle {
+                id: errorBanner
+                objectName: "errorBanner"
+                visible: backend.lastErrorMessage.length > 0
+                Layout.fillWidth: true
+                implicitHeight: errorBannerRow.implicitHeight + 16
+                color: theme.colors.red || "#dc2626"
+
+                RowLayout {
+                    id: errorBannerRow
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 12
+                    anchors.topMargin: 8
+                    anchors.bottomMargin: 8
+                    spacing: 12
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Error: %1").arg(backend.lastErrorMessage)
+                        color: "white"
+                        font.pixelSize: 12
+                        font.bold: true
+                        wrapMode: Text.Wrap
+                    }
+
+                    Button {
+                        flat: true
+                        Material.roundedScale: theme.radius
+                        onClicked: backend.clearError()
+                        contentItem: Label {
+                            text: qsTr("Dismiss")
+                            color: "white"
+                            font.bold: true
+                        }
+                    }
                 }
             }
 
@@ -423,10 +482,25 @@ ApplicationWindow {
                                         font.pixelSize: 12
                                         opacity: 0.8
                                     }
+
+                                    Button {
+                                        flat: true
+                                        implicitWidth: 28
+                                        implicitHeight: 28
+                                        padding: 0
+                                        Material.roundedScale: theme.radius
+                                        text: "×"
+                                        onClicked: {
+                                            removeAccountDialog.targetId = modelData.id
+                                            removeAccountDialog.targetName = modelData.name
+                                            removeAccountDialog.open()
+                                        }
+                                    }
                                 }
 
                                 MouseArea {
                                     anchors.fill: parent
+                                    anchors.rightMargin: 34
                                     onClicked: backend.selectedAccountId = modelData.id
                                 }
                             }
@@ -1152,12 +1226,14 @@ ApplicationWindow {
             certExpiryField.text = backend.masterCert.expiryDate || ""
             certPemField.text = ""
             certKeyField.text = ""
+            certPassField.text = ""
             certLabelField.forceActiveFocus()
         }
 
         onAccepted: {
             backend.configureMasterCert(certLabelField.text, certNipField.text,
-                                        certPemField.text, certKeyField.text, certExpiryField.text)
+                                        certPemField.text, certKeyField.text,
+                                        certPassField.text, certExpiryField.text)
         }
 
         ColumnLayout {
@@ -1205,6 +1281,44 @@ ApplicationWindow {
                 echoMode: TextInput.Password
                 placeholderText: qsTr("Private Key PEM (encrypted at rest)")
             }
+
+            TextField {
+                id: certPassField
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: qsTr("Private key passphrase (if key is encrypted)")
+            }
+        }
+    }
+
+    // Dialog: Confirm Remove Managed Property
+    Dialog {
+        id: removeAccountDialog
+        objectName: "removeAccountDialog"
+        anchors.centerIn: Overlay.overlay
+        width: 420
+        modal: true
+        title: qsTr("Remove managed property")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || "#444"
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        property string targetId: ""
+        property string targetName: ""
+
+        onAccepted: {
+            if (targetId.length > 0)
+                backend.removeAccount(targetId)
+        }
+
+        Label {
+            width: removeAccountDialog.availableWidth
+            wrapMode: Text.Wrap
+            text: qsTr("Remove %1 and its cached invoices from this workstation?").arg(removeAccountDialog.targetName)
         }
     }
 
@@ -1236,6 +1350,7 @@ ApplicationWindow {
             obCertExpiry.text = backend.masterCert.expiryDate || ""
             obCertPem.text = ""
             obCertKey.text = ""
+            obCertPass.text = ""
             obAccName.text = ""
             obAccNip.text = ""
             obAccToken.text = ""
@@ -1377,7 +1492,7 @@ ApplicationWindow {
                             font.pixelSize: 11
                             font.bold: true
                             color: theme.colors.yellow || "#eab308"
-                            text: qsTr("BETA software (v0.1.0-beta.1) — please verify on Demo or KSeF Test before production use.")
+                            text: qsTr("BETA software (v0.1.0-beta.2) — please verify on Demo or KSeF Test before production use.")
                         }
 
                         RowLayout {
@@ -1456,6 +1571,13 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             echoMode: TextInput.Password
                             placeholderText: qsTr("Private Key PEM (encrypted at rest)")
+                        }
+
+                        TextField {
+                            id: obCertPass
+                            Layout.fillWidth: true
+                            echoMode: TextInput.Password
+                            placeholderText: qsTr("Private key passphrase (if key is encrypted)")
                         }
 
                         Item { Layout.fillHeight: true }
@@ -1587,8 +1709,11 @@ ApplicationWindow {
                             }
                         } else if (onboardingDialog.step === 1) {
                             if (obCertLabel.text.trim().length > 0 && backend.validateNip(obCertNip.text)) {
-                                backend.configureMasterCert(obCertLabel.text, obCertNip.text,
-                                                            obCertPem.text, obCertKey.text, obCertExpiry.text)
+                                if (!backend.configureMasterCert(obCertLabel.text, obCertNip.text,
+                                                                 obCertPem.text, obCertKey.text,
+                                                                 obCertPass.text, obCertExpiry.text)) {
+                                    return
+                                }
                             }
                             onboardingDialog.step = 2
                         } else {

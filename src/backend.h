@@ -31,7 +31,12 @@ class Backend : public QObject {
     Q_PROPERTY(double unpaidGrossTotal READ unpaidGrossTotal NOTIFY stateChanged)
     Q_PROPERTY(QString lastEventCode READ lastEventCode NOTIFY eventChanged)
     Q_PROPERTY(QString lastEventArg READ lastEventArg NOTIFY eventChanged)
+    Q_PROPERTY(QString lastErrorMessage READ lastErrorMessage NOTIFY errorChanged)
     Q_PROPERTY(bool onboardingCompleted READ onboardingCompleted NOTIFY onboardingChanged)
+    Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY updateChanged)
+    Q_PROPERTY(bool updateChecking READ updateChecking NOTIFY updateChanged)
+    Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
+    Q_PROPERTY(QString updateDownloadUrl READ updateDownloadUrl NOTIFY updateChanged)
 
 public:
     explicit Backend(const QString &vaultPath = {}, const QString &masterSecret = {},
@@ -66,7 +71,12 @@ public:
 
     QString lastEventCode() const { return m_lastEventCode; }
     QString lastEventArg() const { return m_lastEventArg; }
+    QString lastErrorMessage() const { return m_lastErrorMessage; }
     bool onboardingCompleted() const { return m_onboardingCompleted; }
+    bool updateAvailable() const { return m_updateAvailable; }
+    bool updateChecking() const { return m_updateChecking; }
+    QString latestVersion() const { return m_latestVersion; }
+    QString updateDownloadUrl() const { return m_updateDownloadUrl; }
 
     Q_INVOKABLE bool validateNip(const QString &nip) const;
     Q_INVOKABLE QString addAccount(const QString &name, const QString &nip, const QString &authMode,
@@ -75,7 +85,10 @@ public:
     Q_INVOKABLE bool removeAccount(const QString &accountId);
     Q_INVOKABLE bool configureMasterCert(const QString &label, const QString &ownerNip,
                                          const QString &certPem, const QString &privateKeyPem,
-                                         const QString &expiryIso);
+                                         const QString &keyPassphrase, const QString &expiryIso);
+    Q_INVOKABLE void clearError();
+    Q_INVOKABLE void checkForUpdates();
+    Q_INVOKABLE void openUpdateDownload();
     Q_INVOKABLE void syncAllAccounts();
     Q_INVOKABLE void syncAccount(const QString &accountId);
     Q_INVOKABLE void setInvoiceStatus(const QString &ksefNumber, const QString &status);
@@ -92,7 +105,9 @@ signals:
     void selectionChanged();
     void syncingChanged();
     void eventChanged();
+    void errorChanged();
     void onboardingChanged();
+    void updateChanged();
 
 private:
     void persist();
@@ -116,4 +131,9 @@ private:
     bool m_onboardingCompleted = false;
     QString m_lastEventCode;
     QString m_lastEventArg;
+    QString m_lastErrorMessage;
+    bool m_updateAvailable = false;
+    bool m_updateChecking = false;
+    QString m_latestVersion;
+    QString m_updateDownloadUrl;
 };

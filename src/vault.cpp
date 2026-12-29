@@ -11,6 +11,7 @@
 #include <QSysInfo>
 
 #include <openssl/bio.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
@@ -117,6 +118,82 @@ bool Vault::validateNip(const QString &nip) {
 
 QString Vault::sha256Hex(const QByteArray &data) {
     return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
+
+bool Vault::verifyCertificateAndKey(const QByteArray &certPem, const QByteArray &privateKeyPem,
+                                    const QString &keyPassphrase, QString *fingerprintOut,
+                                    QDate *expiryOut, QString *error) {
+    if (certPem.trimmed().isEmpty()) {
+        if (error) *error = QStringLiteral("Certificate PEM is empty");
+        return false;
+    }
+    if (privateKeyPem.trimmed().isEmpty()) {
+        if (error) *error = QStringLiteral("Private key PEM is empty");
+        return false;
+    }
+
+    BIO *certBio = BIO_new_mem_buf(certPem.constData(), certPem.size());
+    if (!certBio) {
+        if (error) *error = QStringLiteral("Failed to allocate OpenSSL BIO for certificate");
+        return false;
+    }
+    X509 *cert = PEM_read_bio_X509(certBio, nullptr, nullptr, nullptr);
+    BIO_free(certBio);
+    if (!cert) {
+        if (error) *error = QStringLiteral("Invalid X.509 certificate PEM format");
+        return false;
+    }
+
+    BIO *keyBio = BIO_new_mem_buf(privateKeyPem.constData(), privateKeyPem.size());
+    if (!keyBio) {
+        X509_free(cert);
+        if (error) *error = QStringLiteral("Failed to allocate OpenSSL BIO for private key");
+        return false;
+    }
+    QByteArray pass = keyPassphrase.toUtf8();
+    // Pass an explicit non-null empty string when no passphrase is provided so
+    // OpenSSL never tries to prompt interactively on stdin for encrypted keys.
+    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(keyBio, nullptr, nullptr,
+                                             pass.isEmpty() ? const_cast<char *>("") : pass.data());
+    BIO_free(keyBio);
+    if (!pkey) {
+        X509_free(cert);
+        if (error) {
+            *error = keyPassphrase.isEmpty()
+                         ? QStringLiteral("Private key is encrypted or invalid — enter the private key passphrase")
+                         : QStringLiteral("Cannot decrypt private key — check the passphrase or PEM format");
+        }
+        return false;
+    }
+
+    // Cryptographically verify that the certificate's public key matches the private key.
+    const int match = X509_check_private_key(cert, pkey);
+    if (match != 1) {
+        EVP_PKEY_free(pkey);
+        X509_free(cert);
+        if (error) *error = QStringLiteral("Certificate does not match the provided private key");
+        return false;
+    }
+
+    if (fingerprintOut) {
+        unsigned char md[EVP_MAX_MD_SIZE];
+        unsigned int mdLen = 0;
+        if (X509_digest(cert, EVP_sha256(), md, &mdLen) == 1) {
+            *fingerprintOut = QByteArray(reinterpret_cast<const char *>(md), static_cast<qsizetype>(mdLen))
+                                  .toHex(':').toUpper();
+        }
+    }
+
+    if (expiryOut) {
+        const ASN1_TIME *notAfter = X509_get0_notAfter(cert);
+        struct tm t{};
+        if (notAfter && ASN1_TIME_to_tm(notAfter, &t) == 1)
+            *expiryOut = QDate(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    }
+
+    EVP_PKEY_free(pkey);
+    X509_free(cert);
+    return true;
 }
 
 QString Vault::encryptSecret(const QString &plaintext) const {
@@ -327,10 +404,10 @@ QByteArray Vault::buildAndSignAuthRequest(const QString &challenge, const QStrin
     }
     QByteArray pass = keyPassphrase.toUtf8();
     EVP_PKEY *pkey = PEM_read_bio_PrivateKey(keyBio, nullptr, nullptr,
-                                             pass.isEmpty() ? nullptr : pass.data());
+                                             pass.isEmpty() ? const_cast<char *>("") : pass.data());
     BIO_free(keyBio);
     if (!pkey) {
-        if (error) *error = QStringLiteral("Unable to parse private key PEM (check passphrase)");
+        if (error) *error = QStringLiteral("Unable to decrypt private key PEM (check passphrase)");
         return {};
     }
 
@@ -431,6 +508,7 @@ bool Vault::load(MasterCertificate *cert, QVector<KsefAccount> *accounts, QVecto
         cert->ownerNip = c.value("ownerNip").toString();
         cert->certPem = c.value("certPem").toString();
         cert->encryptedKeyPem = c.value("encryptedKeyPem").toString();
+        cert->encryptedKeyPassphrase = c.value("encryptedKeyPassphrase").toString();
         cert->expiryDate = QDate::fromString(c.value("expiryDate").toString(), Qt::ISODate);
         cert->fingerprintSha256 = c.value("fingerprintSha256").toString();
     }
@@ -515,6 +593,7 @@ bool Vault::save(const MasterCertificate &cert, const QVector<KsefAccount> &acco
     certObj["ownerNip"] = cert.ownerNip;
     certObj["certPem"] = cert.certPem;
     certObj["encryptedKeyPem"] = cert.encryptedKeyPem;
+    certObj["encryptedKeyPassphrase"] = cert.encryptedKeyPassphrase;
     certObj["expiryDate"] = cert.expiryDate.isValid() ? cert.expiryDate.toString(Qt::ISODate) : QString();
     certObj["fingerprintSha256"] = cert.fingerprintSha256;
 

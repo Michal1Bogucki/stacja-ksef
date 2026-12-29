@@ -266,6 +266,16 @@ private slots:
 
         Backend reloaded(dir.filePath("vault.json"), "secret", true);
         QVERIFY(reloaded.onboardingCompleted());
+
+        // Removing an account removes it and persists cleanly.
+        QVERIFY(backend.removeAccount(newId));
+        QCOMPARE(backend.totalAccounts(), 5);
+
+        // Invalid certificate/key surfaces a clear error message.
+        QVERIFY(!backend.configureMasterCert("Test Cert", "5213017228", "not-a-cert", "not-a-key", "secret", ""));
+        QVERIFY(!backend.lastErrorMessage().isEmpty());
+        backend.clearError();
+        QVERIFY(backend.lastErrorMessage().isEmpty());
     }
 
     void themeFallsBack() {

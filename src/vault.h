@@ -14,6 +14,7 @@ struct MasterCertificate {
     QString ownerNip;
     QString certPem;
     QString encryptedKeyPem;
+    QString encryptedKeyPassphrase;
     QDate expiryDate;
     QString fingerprintSha256;
 
@@ -103,6 +104,9 @@ public:
 
     // KSeF 2.0 cryptographic helpers.
     static QString sha256Hex(const QByteArray &data);
+    static bool verifyCertificateAndKey(const QByteArray &certPem, const QByteArray &privateKeyPem,
+                                        const QString &keyPassphrase, QString *fingerprintOut = nullptr,
+                                        QDate *expiryOut = nullptr, QString *error = nullptr);
     static QString encryptRsaOaepSha256(const QByteArray &plaintext, const QByteArray &publicKeyPem,
                                         QString *error = nullptr);
     static QByteArray buildAndSignAuthRequest(const QString &challenge, const QString &contextNip,

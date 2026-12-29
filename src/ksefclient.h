@@ -23,15 +23,21 @@ public:
     // Authenticates (Master Cert XAdES or KSeF Token RSA-OAEP) and fetches
     // invoices for a single account without blocking the GUI thread.
     void syncAccount(const KsefAccount &account, const MasterCertificate &masterCert,
-                     const QString &decryptedSecret);
+                     const QString &decryptedSecret, const QString &decryptedKeyPassphrase = {});
+
+    // Checks GitHub Releases for a newer version (including BETA pre-releases).
+    void checkForUpdates(const QString &currentVersion);
 
 signals:
     void accountSynced(const QString &accountId, const QVector<KsefInvoice> &invoices, const QString &summary);
     void accountSyncFailed(const QString &accountId, const QString &error);
+    void updateCheckCompleted(bool updateAvailable, const QString &latestVersion,
+                              const QString &downloadUrl, const QString &error);
 
 private:
     void authenticateWithXades(const KsefAccount &account, const MasterCertificate &masterCert,
-                               const QString &decryptedKeyPem, const QString &challenge);
+                               const QString &decryptedKeyPem, const QString &decryptedKeyPassphrase,
+                               const QString &challenge);
     void authenticateWithToken(const KsefAccount &account, const QString &decryptedToken,
                                const QString &challenge, const QString &timestamp);
     void pollAuthAndRedeem(const KsefAccount &account, const QString &referenceNumber,

@@ -1,9 +1,12 @@
 #include "backend.h"
 
+#include <QCoreApplication>
 #include <QDate>
+#include <QDesktopServices>
 #include <QDir>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QUuid>
 
 #include "faparser.h"
@@ -62,19 +65,38 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
 
     connect(&m_client, &KsefClient::accountSyncFailed, this,
             [this](const QString &accountId, const QString &error) {
+        QString accountName = accountId;
         for (KsefAccount &a : m_accounts) {
             if (a.id == accountId) {
                 a.status = QStringLiteral("error");
                 a.lastError = error;
+                accountName = a.name;
                 break;
             }
         }
         if (m_pendingSyncs > 0)
             --m_pendingSyncs;
         persist();
+        m_lastErrorMessage = accountName + QStringLiteral(": ") + error;
         setEvent(QStringLiteral("sync_error"), error);
+        emit errorChanged();
         emit syncingChanged();
         emit stateChanged();
+    });
+
+    connect(&m_client, &KsefClient::updateCheckCompleted, this,
+            [this](bool available, const QString &latestVersion, const QString &downloadUrl, const QString &error) {
+        m_updateChecking = false;
+        if (!error.isEmpty()) {
+            m_lastErrorMessage = QStringLiteral("Update check failed: ") + error;
+            emit errorChanged();
+        } else {
+            m_updateAvailable = available;
+            m_latestVersion = latestVersion;
+            m_updateDownloadUrl = downloadUrl;
+            setEvent(available ? QStringLiteral("update_available") : QStringLiteral("up_to_date"), latestVersion);
+        }
+        emit updateChanged();
     });
 
     m_vault.load(&m_masterCert, &m_accounts, &m_invoices, &m_onboardingCompleted);
@@ -300,8 +322,17 @@ QString Backend::addAccount(const QString &name, const QString &nip, const QStri
                             const QString &expiryIso) {
     const QString trimmedName = name.trimmed();
     const QString cleanNip = Vault::normalizeNip(nip);
-    if (trimmedName.isEmpty() || !Vault::validateNip(cleanNip))
+    if (trimmedName.isEmpty()) {
+        m_lastErrorMessage = QStringLiteral("Property / Entity name is required");
+        emit errorChanged();
         return {};
+    }
+    if (!Vault::validateNip(cleanNip)) {
+        m_lastErrorMessage = QStringLiteral("Invalid Polish NIP checksum: ") + nip;
+        emit errorChanged();
+        return {};
+    }
+    clearError();
 
     KsefAccount acc;
     acc.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -356,27 +387,80 @@ bool Backend::removeAccount(const QString &accountId) {
 
 bool Backend::configureMasterCert(const QString &label, const QString &ownerNip,
                                   const QString &certPem, const QString &privateKeyPem,
-                                  const QString &expiryIso) {
+                                  const QString &keyPassphrase, const QString &expiryIso) {
     const QString cleanNip = Vault::normalizeNip(ownerNip);
-    if (label.trimmed().isEmpty() || !Vault::validateNip(cleanNip))
+    if (label.trimmed().isEmpty()) {
+        m_lastErrorMessage = QStringLiteral("Certificate label is required");
+        emit errorChanged();
         return false;
+    }
+    if (!Vault::validateNip(cleanNip)) {
+        m_lastErrorMessage = QStringLiteral("Invalid property manager NIP checksum: ") + ownerNip;
+        emit errorChanged();
+        return false;
+    }
 
+    QString verifiedFingerprint;
+    QDate verifiedExpiry;
+    if (!certPem.trimmed().isEmpty() || !privateKeyPem.trimmed().isEmpty()) {
+        QString verifyErr;
+        if (!Vault::verifyCertificateAndKey(certPem.trimmed().toUtf8(), privateKeyPem.trimmed().toUtf8(),
+                                            keyPassphrase, &verifiedFingerprint, &verifiedExpiry, &verifyErr)) {
+            m_lastErrorMessage = verifyErr;
+            emit errorChanged();
+            return false;
+        }
+    }
+
+    clearError();
     m_masterCert.configured = true;
     m_masterCert.label = label.trimmed();
     m_masterCert.ownerNip = cleanNip;
     m_masterCert.certPem = certPem.trimmed();
     if (!privateKeyPem.trimmed().isEmpty())
         m_masterCert.encryptedKeyPem = m_vault.encryptSecret(privateKeyPem.trimmed());
+    if (!keyPassphrase.isEmpty())
+        m_masterCert.encryptedKeyPassphrase = m_vault.encryptSecret(keyPassphrase);
+    else if (!privateKeyPem.trimmed().isEmpty())
+        m_masterCert.encryptedKeyPassphrase.clear();
+
     m_masterCert.expiryDate = QDate::fromString(expiryIso, Qt::ISODate);
     if (!m_masterCert.expiryDate.isValid())
-        m_masterCert.expiryDate = QDate::currentDate().addYears(2);
-    m_masterCert.fingerprintSha256 = Vault::sha256Hex(
-        (m_masterCert.certPem.isEmpty() ? cleanNip : m_masterCert.certPem).toUtf8()).left(32).toUpper();
+        m_masterCert.expiryDate = verifiedExpiry.isValid() ? verifiedExpiry : QDate::currentDate().addYears(2);
+    m_masterCert.fingerprintSha256 = !verifiedFingerprint.isEmpty()
+                                         ? verifiedFingerprint
+                                         : Vault::sha256Hex((m_masterCert.certPem.isEmpty() ? cleanNip : m_masterCert.certPem).toUtf8())
+                                               .left(32).toUpper();
 
     persist();
     setEvent(QStringLiteral("cert_saved"), m_masterCert.label);
     emit stateChanged();
     return true;
+}
+
+void Backend::clearError() {
+    if (m_lastErrorMessage.isEmpty())
+        return;
+    m_lastErrorMessage.clear();
+    emit errorChanged();
+}
+
+void Backend::checkForUpdates() {
+    if (m_updateChecking)
+        return;
+    m_updateChecking = true;
+    emit updateChanged();
+    const QString ver = QCoreApplication::applicationVersion().isEmpty()
+                            ? QStringLiteral("0.1.0-beta.2")
+                            : QCoreApplication::applicationVersion();
+    m_client.checkForUpdates(ver);
+}
+
+void Backend::openUpdateDownload() {
+    const QString target = m_updateDownloadUrl.isEmpty()
+                               ? QStringLiteral("https://github.com/Michal1Bogucki/stacja-ksef/releases")
+                               : m_updateDownloadUrl;
+    QDesktopServices::openUrl(QUrl(target));
 }
 
 void Backend::syncAllAccounts() {
@@ -396,7 +480,10 @@ void Backend::syncAccount(const QString &accountId) {
             const QString secret = (a.authMode == QStringLiteral("master_cert"))
                                        ? m_vault.decryptSecret(m_masterCert.encryptedKeyPem)
                                        : m_vault.decryptSecret(a.encryptedToken);
-            m_client.syncAccount(a, m_masterCert, secret);
+            const QString keyPass = (a.authMode == QStringLiteral("master_cert"))
+                                        ? m_vault.decryptSecret(m_masterCert.encryptedKeyPassphrase)
+                                        : QString();
+            m_client.syncAccount(a, m_masterCert, secret, keyPass);
             return;
         }
     }

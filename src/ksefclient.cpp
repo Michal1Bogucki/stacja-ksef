@@ -13,6 +13,31 @@
 
 namespace {
 
+QString extractKsefError(QNetworkReply *reply) {
+    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray raw = reply->readAll().trimmed();
+    QString detail;
+    if (!raw.isEmpty()) {
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            const QString title = obj.value("title").toString();
+            const QString msg = obj.value("detail").toString();
+            if (!title.isEmpty() || !msg.isEmpty())
+                detail = title + (!title.isEmpty() && !msg.isEmpty() ? QStringLiteral(": ") : QString()) + msg;
+            if (detail.isEmpty()) {
+                const QJsonArray list = obj.value("exception").toObject().value("exceptionDetailList").toArray();
+                if (!list.isEmpty())
+                    detail = list.first().toObject().value("exceptionDescription").toString();
+            }
+        }
+        if (detail.isEmpty())
+            detail = QString::fromUtf8(raw.left(280));
+    }
+    QString prefix = httpStatus > 0 ? QStringLiteral("HTTP %1 — ").arg(httpStatus) : QString();
+    return prefix + (detail.isEmpty() ? reply->errorString() : detail);
+}
+
 QString makeSampleFaXml(const QString &sellerName, const QString &sellerNip,
                         const QString &buyerName, const QString &buyerNip,
                         const QString &invoiceNo, const QString &issueDate, const QString &dueDate,
@@ -205,7 +230,7 @@ void KsefClient::buildDemoWorkspace(MasterCertificate *cert, QVector<KsefAccount
 }
 
 void KsefClient::syncAccount(const KsefAccount &account, const MasterCertificate &masterCert,
-                             const QString &decryptedSecret) {
+                             const QString &decryptedSecret, const QString &decryptedKeyPassphrase) {
     if (account.environment == QStringLiteral("demo")) {
         // Simulates automatic background authentication & incremental sync without 2FA.
         QTimer::singleShot(180, this, [this, account] {
@@ -247,10 +272,11 @@ void KsefClient::syncAccount(const KsefAccount &account, const MasterCertificate
     req.setRawHeader("X-Error-Format", "problem-details");
 
     QNetworkReply *reply = m_network.post(req, QByteArrayLiteral("{}"));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, account, masterCert, decryptedSecret] {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, account, masterCert, decryptedSecret, decryptedKeyPassphrase] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
-            emit accountSyncFailed(account.id, reply->errorString());
+            emit accountSyncFailed(account.id, extractKsefError(reply));
             return;
         }
         const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
@@ -262,14 +288,51 @@ void KsefClient::syncAccount(const KsefAccount &account, const MasterCertificate
         }
 
         if (account.authMode == QStringLiteral("master_cert"))
-            authenticateWithXades(account, masterCert, decryptedSecret, challenge);
+            authenticateWithXades(account, masterCert, decryptedSecret, decryptedKeyPassphrase, challenge);
         else
             authenticateWithToken(account, decryptedSecret, challenge, timestamp);
     });
 }
 
+void KsefClient::checkForUpdates(const QString &currentVersion) {
+    QNetworkRequest req(QUrl(QStringLiteral("https://api.github.com/repos/Michal1Bogucki/stacja-ksef/releases?per_page=5")));
+    req.setRawHeader("User-Agent", "Stacja-KSeF-Updater");
+    req.setRawHeader("Accept", "application/vnd.github+json");
+
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, currentVersion] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            emit updateCheckCompleted(false, {}, {}, extractKsefError(reply));
+            return;
+        }
+        const QJsonArray releases = QJsonDocument::fromJson(reply->readAll()).array();
+        if (releases.isEmpty()) {
+            emit updateCheckCompleted(false, currentVersion, {}, {});
+            return;
+        }
+        const QJsonObject latest = releases.first().toObject();
+        QString latestTag = latest.value("tag_name").toString().trimmed();
+        QString latestVer = latestTag.startsWith('v') ? latestTag.mid(1) : latestTag;
+        QString curVer = currentVersion.startsWith('v') ? currentVersion.mid(1) : currentVersion;
+        QString downloadUrl = latest.value("html_url").toString();
+#ifdef Q_OS_WIN
+        for (const QJsonValue &av : latest.value("assets").toArray()) {
+            const QJsonObject asset = av.toObject();
+            if (asset.value("name").toString().endsWith(QStringLiteral(".exe"))) {
+                downloadUrl = asset.value("browser_download_url").toString();
+                break;
+            }
+        }
+#endif
+        const bool newer = !latestVer.isEmpty() && latestVer != curVer;
+        emit updateCheckCompleted(newer, latestTag, downloadUrl, {});
+    });
+}
+
 void KsefClient::authenticateWithXades(const KsefAccount &account, const MasterCertificate &masterCert,
-                                       const QString &decryptedKeyPem, const QString &challenge) {
+                                       const QString &decryptedKeyPem, const QString &decryptedKeyPassphrase,
+                                       const QString &challenge) {
     if (!masterCert.configured || masterCert.certPem.isEmpty() || decryptedKeyPem.isEmpty()) {
         emit accountSyncFailed(account.id, QStringLiteral("Master Certificate Type 1 is not configured"));
         return;
@@ -277,7 +340,8 @@ void KsefClient::authenticateWithXades(const KsefAccount &account, const MasterC
 
     QString signError;
     const QByteArray signedXml = Vault::buildAndSignAuthRequest(
-        challenge, account.nip, masterCert.certPem.toUtf8(), decryptedKeyPem.toUtf8(), {}, &signError);
+        challenge, account.nip, masterCert.certPem.toUtf8(), decryptedKeyPem.toUtf8(),
+        decryptedKeyPassphrase, &signError);
     if (signedXml.isEmpty()) {
         emit accountSyncFailed(account.id, signError);
         return;
@@ -292,7 +356,7 @@ void KsefClient::authenticateWithXades(const KsefAccount &account, const MasterC
     connect(reply, &QNetworkReply::finished, this, [this, reply, account] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
-            emit accountSyncFailed(account.id, reply->errorString());
+            emit accountSyncFailed(account.id, extractKsefError(reply));
             return;
         }
         const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
