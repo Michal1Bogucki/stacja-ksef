@@ -33,7 +33,7 @@
   "Approve": "Approve",
   "Approved": "Approved",
   "Authenticates with your Master Certificate (Type 1) and queries KSeF 2.0 (/v2/permissions/query/entities/grants) for every entity NIP that granted you InvoiceRead or InvoiceWrite permissions.": "Authenticates with your Master Certificate (Type 1) and queries KSeF 2.0 (/v2/permissions/query/entities/grants) for every entity NIP that granted you InvoiceRead or InvoiceWrite permissions.",
-  "BETA software (v0.1.0-beta.3) — please verify on Demo or KSeF Test before production use.": "BETA software (v0.1.0-beta.3) — please verify on Demo or KSeF Test before production use.",
+  "BETA software (v0.1.0-beta.4) — please verify on Demo or KSeF Test before production use.": "BETA software (v0.1.0-beta.4) — please verify on Demo or KSeF Test before production use.",
   "Back": "Back",
   "Bank account": "Bank account",
   "Buyer": "Buyer",
@@ -98,7 +98,7 @@
   "Per-account KSeF Token (encrypted)": "Per-account KSeF Token (encrypted)",
   "Press N to add a property NIP": "Press N to add a property NIP",
   "Preview": "Preview",
-  "Private Key PEM (encrypted at rest)": "Private Key PEM (encrypted at rest)",
+  "Private Key PEM or .key file path (encrypted at rest)": "Private Key PEM or .key file path (encrypted at rest)",
   "Private key passphrase (if key is encrypted)": "Private key passphrase (if key is encrypted)",
   "Property / Entity name (e.g. WM ul. Kwiatowa 5)": "Property / Entity name (e.g. WM ul. Kwiatowa 5)",
   "Property manager NIP (10 digits)": "Property manager NIP (10 digits)",
@@ -135,5 +135,5 @@
   "Updates": "Updates",
   "VAT total": "VAT total",
   "Welcome to KSeF Station": "Welcome to KSeF Station",
-  "X.509 Certificate PEM (optional for demo)": "X.509 Certificate PEM (optional for demo)"
+  "X.509 Certificate PEM or .crt file path": "X.509 Certificate PEM or .crt file path"
 }

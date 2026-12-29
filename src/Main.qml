@@ -1278,17 +1278,28 @@ ApplicationWindow {
                 placeholderText: qsTr("Expiry date YYYY-MM-DD (default: +2 years)")
             }
 
-            TextField {
-                id: certPemField
+            ScrollView {
                 Layout.fillWidth: true
-                placeholderText: qsTr("X.509 Certificate PEM (optional for demo)")
+                Layout.preferredHeight: 68
+                TextArea {
+                    id: certPemField
+                    wrapMode: TextEdit.WrapAnywhere
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    placeholderText: qsTr("X.509 Certificate PEM or .crt file path")
+                }
             }
 
-            TextField {
-                id: certKeyField
+            ScrollView {
                 Layout.fillWidth: true
-                echoMode: TextInput.Password
-                placeholderText: qsTr("Private Key PEM (encrypted at rest)")
+                Layout.preferredHeight: 68
+                TextArea {
+                    id: certKeyField
+                    wrapMode: TextEdit.WrapAnywhere
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    placeholderText: qsTr("Private Key PEM or .key file path (encrypted at rest)")
+                }
             }
 
             TextField {
@@ -1548,7 +1559,7 @@ ApplicationWindow {
                             font.pixelSize: 11
                             font.bold: true
                             color: theme.colors.yellow || "#eab308"
-                            text: qsTr("BETA software (v0.1.0-beta.3) — please verify on Demo or KSeF Test before production use.")
+                            text: qsTr("BETA software (v0.1.0-beta.4) — please verify on Demo or KSeF Test before production use.")
                         }
 
                         RowLayout {
@@ -1616,17 +1627,28 @@ ApplicationWindow {
                             placeholderText: qsTr("Expiry date YYYY-MM-DD (default: +2 years)")
                         }
 
-                        TextField {
-                            id: obCertPem
+                        ScrollView {
                             Layout.fillWidth: true
-                            placeholderText: qsTr("X.509 Certificate PEM (optional for demo)")
+                            Layout.preferredHeight: 54
+                            TextArea {
+                                id: obCertPem
+                                wrapMode: TextEdit.WrapAnywhere
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                placeholderText: qsTr("X.509 Certificate PEM or .crt file path")
+                            }
                         }
 
-                        TextField {
-                            id: obCertKey
+                        ScrollView {
                             Layout.fillWidth: true
-                            echoMode: TextInput.Password
-                            placeholderText: qsTr("Private Key PEM (encrypted at rest)")
+                            Layout.preferredHeight: 54
+                            TextArea {
+                                id: obCertKey
+                                wrapMode: TextEdit.WrapAnywhere
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                placeholderText: qsTr("Private Key PEM or .key file path (encrypted at rest)")
+                            }
                         }
 
                         TextField {

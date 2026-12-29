@@ -41,7 +41,7 @@
   "Approve": "Zatwierdź",
   "Approved": "Zatwierdzona",
   "Authenticates with your Master Certificate (Type 1) and queries KSeF 2.0 (/v2/permissions/query/entities/grants) for every entity NIP that granted you InvoiceRead or InvoiceWrite permissions.": "Uwierzytelnia się Certyfikatem Głównym (Typ 1) i pobiera z KSeF 2.0 (/v2/permissions/query/entities/grants) wszystkie numery NIP podmiotów, które nadały uprawnienia InvoiceRead lub InvoiceWrite.",
-  "BETA software (v0.1.0-beta.3) — please verify on Demo or KSeF Test before production use.": "Oprogramowanie w wersji BETA (v0.1.0-beta.3) — przed użyciem produkcyjnym przetestuj w trybie Demo lub KSeF Test.",
+  "BETA software (v0.1.0-beta.4) — please verify on Demo or KSeF Test before production use.": "Oprogramowanie w wersji BETA (v0.1.0-beta.4) — przed użyciem produkcyjnym przetestuj w trybie Demo lub KSeF Test.",
   "Back": "Wstecz",
   "Bank account": "Rachunek bankowy",
   "Buyer": "Nabywca (Wspólnota)",
@@ -106,7 +106,7 @@
   "Per-account KSeF Token (encrypted)": "Token KSeF dla podmiotu (szyfrowany)",
   "Press N to add a property NIP": "Naciśnij N, aby dodać NIP wspólnoty",
   "Preview": "Podgląd",
-  "Private Key PEM (encrypted at rest)": "Klucz prywatny PEM (szyfrowany na dysku)",
+  "Private Key PEM or .key file path (encrypted at rest)": "Klucz prywatny PEM lub ścieżka do pliku .key (szyfrowany na dysku)",
   "Private key passphrase (if key is encrypted)": "Hasło klucza prywatnego (jeśli klucz jest zaszyfrowany)",
   "Property / Entity name (e.g. WM ul. Kwiatowa 5)": "Nazwa wspólnoty / podmiotu (np. WM ul. Kwiatowa 5)",
   "Property manager NIP (10 digits)": "NIP zarządcy nieruchomości (10 cyfr)",
@@ -143,5 +143,5 @@
   "Updates": "Aktualizacje",
   "VAT total": "Razem VAT",
   "Welcome to KSeF Station": "Witamy w Stacji KSeF",
-  "X.509 Certificate PEM (optional for demo)": "Certyfikat X.509 PEM (opcjonalny w trybie demo)"
+  "X.509 Certificate PEM or .crt file path": "Certyfikat X.509 PEM lub ścieżka do pliku .crt"
 }

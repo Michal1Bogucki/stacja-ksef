@@ -423,7 +423,7 @@ bool Backend::removeAccount(const QString &accountId) {
 }
 
 bool Backend::configureMasterCert(const QString &label, const QString &ownerNip,
-                                  const QString &certPem, const QString &privateKeyPem,
+                                  const QString &certPemOrPath, const QString &privateKeyPemOrPath,
                                   const QString &keyPassphrase, const QString &expiryIso) {
     const QString cleanNip = Vault::normalizeNip(ownerNip);
     if (label.trimmed().isEmpty()) {
@@ -437,11 +437,30 @@ bool Backend::configureMasterCert(const QString &label, const QString &ownerNip,
         return false;
     }
 
+    auto resolvePemOrFile = [](const QString &input) -> QString {
+        QString trimmed = input.trimmed();
+        if (trimmed.isEmpty() || trimmed.contains(QStringLiteral("-----BEGIN")))
+            return trimmed;
+        if (trimmed.startsWith(QStringLiteral("file://")))
+            trimmed = QUrl(trimmed).toLocalFile();
+        if ((trimmed.startsWith('"') && trimmed.endsWith('"'))
+            || (trimmed.startsWith('\'') && trimmed.endsWith('\''))) {
+            trimmed = trimmed.mid(1, trimmed.size() - 2);
+        }
+        QFile f(trimmed);
+        if (f.exists() && f.open(QIODevice::ReadOnly))
+            return QString::fromUtf8(f.readAll()).trimmed();
+        return trimmed;
+    };
+
+    const QString certPem = resolvePemOrFile(certPemOrPath);
+    const QString privateKeyPem = resolvePemOrFile(privateKeyPemOrPath);
+
     QString verifiedFingerprint;
     QDate verifiedExpiry;
-    if (!certPem.trimmed().isEmpty() || !privateKeyPem.trimmed().isEmpty()) {
+    if (!certPem.isEmpty() || !privateKeyPem.isEmpty()) {
         QString verifyErr;
-        if (!Vault::verifyCertificateAndKey(certPem.trimmed().toUtf8(), privateKeyPem.trimmed().toUtf8(),
+        if (!Vault::verifyCertificateAndKey(certPem.toUtf8(), privateKeyPem.toUtf8(),
                                             keyPassphrase, &verifiedFingerprint, &verifiedExpiry, &verifyErr)) {
             m_lastErrorMessage = verifyErr;
             emit errorChanged();
@@ -453,12 +472,12 @@ bool Backend::configureMasterCert(const QString &label, const QString &ownerNip,
     m_masterCert.configured = true;
     m_masterCert.label = label.trimmed();
     m_masterCert.ownerNip = cleanNip;
-    m_masterCert.certPem = certPem.trimmed();
-    if (!privateKeyPem.trimmed().isEmpty())
-        m_masterCert.encryptedKeyPem = m_vault.encryptSecret(privateKeyPem.trimmed());
+    m_masterCert.certPem = certPem;
+    if (!privateKeyPem.isEmpty())
+        m_masterCert.encryptedKeyPem = m_vault.encryptSecret(privateKeyPem);
     if (!keyPassphrase.isEmpty())
         m_masterCert.encryptedKeyPassphrase = m_vault.encryptSecret(keyPassphrase);
-    else if (!privateKeyPem.trimmed().isEmpty())
+    else if (!privateKeyPem.isEmpty())
         m_masterCert.encryptedKeyPassphrase.clear();
 
     m_masterCert.expiryDate = QDate::fromString(expiryIso, Qt::ISODate);

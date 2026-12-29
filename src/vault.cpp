@@ -11,6 +11,8 @@
 #include <QSysInfo>
 
 #include <openssl/bio.h>
+#include <openssl/bn.h>
+#include <openssl/ecdsa.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -397,8 +399,21 @@ QByteArray Vault::buildAndSignAuthRequest(const QString &challenge, const QStrin
         return {};
     }
 
+    BIO *certBio = BIO_new_mem_buf(certPem.constData(), certPem.size());
+    if (!certBio) {
+        if (error) *error = QStringLiteral("Failed to read certificate");
+        return {};
+    }
+    X509 *cert = PEM_read_bio_X509(certBio, nullptr, nullptr, nullptr);
+    BIO_free(certBio);
+    if (!cert) {
+        if (error) *error = QStringLiteral("Invalid X.509 certificate PEM");
+        return {};
+    }
+
     BIO *keyBio = BIO_new_mem_buf(privateKeyPem.constData(), privateKeyPem.size());
     if (!keyBio) {
+        X509_free(cert);
         if (error) *error = QStringLiteral("Failed to read private key");
         return {};
     }
@@ -407,10 +422,48 @@ QByteArray Vault::buildAndSignAuthRequest(const QString &challenge, const QStrin
                                              pass.isEmpty() ? const_cast<char *>("") : pass.data());
     BIO_free(keyBio);
     if (!pkey) {
+        X509_free(cert);
         if (error) *error = QStringLiteral("Unable to decrypt private key PEM (check passphrase)");
         return {};
     }
 
+    if (X509_check_private_key(cert, pkey) != 1) {
+        EVP_PKEY_free(pkey);
+        X509_free(cert);
+        if (error) *error = QStringLiteral("Certificate does not match private key");
+        return {};
+    }
+
+    // Extract DER certificate digest (SHA-256), RFC2253 issuer name, and decimal serial number.
+    unsigned char certMd[EVP_MAX_MD_SIZE];
+    unsigned int certMdLen = 0;
+    X509_digest(cert, EVP_sha256(), certMd, &certMdLen);
+    const QString certDigestB64 = QString::fromLatin1(
+        QByteArray(reinterpret_cast<const char *>(certMd), static_cast<qsizetype>(certMdLen)).toBase64());
+
+    BIO *issuerBio = BIO_new(BIO_s_mem());
+    X509_NAME_print_ex(issuerBio, X509_get_issuer_name(cert), 0, XN_FLAG_RFC2253);
+    char *issuerPtr = nullptr;
+    const long issuerLen = BIO_get_mem_data(issuerBio, &issuerPtr);
+    const QString issuerName = QString::fromUtf8(issuerPtr, static_cast<qsizetype>(issuerLen));
+    BIO_free(issuerBio);
+
+    BIGNUM *serialBn = ASN1_INTEGER_to_BN(X509_get0_serialNumber(cert), nullptr);
+    char *serialDec = serialBn ? BN_bn2dec(serialBn) : nullptr;
+    const QString serialNumber = serialDec ? QString::fromLatin1(serialDec) : QStringLiteral("0");
+    if (serialDec) OPENSSL_free(serialDec);
+    if (serialBn) BN_free(serialBn);
+
+    // Base64 DER of the X.509 certificate for ds:X509Certificate.
+    unsigned char *derBuf = nullptr;
+    const int derLen = i2d_X509(cert, &derBuf);
+    const QString certBody = (derLen > 0 && derBuf)
+                                 ? QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(derBuf), derLen).toBase64())
+                                 : stripPemHeaders(certPem);
+    if (derBuf) OPENSSL_free(derBuf);
+    X509_free(cert);
+
+    // 1. Canonical AuthTokenRequest (enveloped-signature + xml-exc-c14n#).
     const QByteArray canonicalBody = QStringLiteral(
         "<AuthTokenRequest xmlns=\"http://ksef.mf.gov.pl/auth/token/2.0\">"
         "<Challenge>%1</Challenge>"
@@ -419,22 +472,59 @@ QByteArray Vault::buildAndSignAuthRequest(const QString &challenge, const QStrin
         "</AuthTokenRequest>")
         .arg(challenge.toHtmlEscaped(), cleanNip)
         .toUtf8();
+    const QString docDigestB64 = QString::fromLatin1(
+        QCryptographicHash::hash(canonicalBody, QCryptographicHash::Sha256).toBase64());
 
-    const QByteArray docDigest = QCryptographicHash::hash(canonicalBody, QCryptographicHash::Sha256).toBase64();
+    // 2. Canonical XAdES SignedProperties (xml-exc-c14n#).
+    const QString signingTime = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ssZ"));
+    const QString signedPropsXml = QStringLiteral(
+        "<xades:SignedProperties xmlns:xades=\"http://uri.etsi.org/01903/v1.3.2#\" Id=\"SignedProperties\">"
+        "<xades:SignedSignatureProperties>"
+        "<xades:SigningTime>%1</xades:SigningTime>"
+        "<xades:SigningCertificate>"
+        "<xades:Cert>"
+        "<xades:CertDigest>"
+        "<ds:DigestMethod xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"></ds:DigestMethod>"
+        "<ds:DigestValue xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">%2</ds:DigestValue>"
+        "</xades:CertDigest>"
+        "<xades:IssuerSerial>"
+        "<ds:X509IssuerName xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">%3</ds:X509IssuerName>"
+        "<ds:X509SerialNumber xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">%4</ds:X509SerialNumber>"
+        "</xades:IssuerSerial>"
+        "</xades:Cert>"
+        "</xades:SigningCertificate>"
+        "</xades:SignedSignatureProperties>"
+        "</xades:SignedProperties>")
+        .arg(signingTime, certDigestB64, issuerName.toHtmlEscaped(), serialNumber);
+    const QString propsDigestB64 = QString::fromLatin1(
+        QCryptographicHash::hash(signedPropsXml.toUtf8(), QCryptographicHash::Sha256).toBase64());
+
+    // 3. Canonical ds:SignedInfo (ECDSA-SHA256 for EC keys, RSA-SHA256 for RSA keys).
+    const bool isEc = (EVP_PKEY_base_id(pkey) == EVP_PKEY_EC);
+    const QString sigAlg = isEc ? QStringLiteral("http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256")
+                                : QStringLiteral("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256");
+
     const QByteArray signedInfo = QStringLiteral(
         "<ds:SignedInfo xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">"
-        "<ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>"
-        "<ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"/>"
-        "<ds:Reference URI=\"\">"
+        "<ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"></ds:CanonicalizationMethod>"
+        "<ds:SignatureMethod Algorithm=\"%1\"></ds:SignatureMethod>"
+        "<ds:Reference Id=\"Reference-0\" URI=\"\">"
         "<ds:Transforms>"
-        "<ds:Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>"
-        "<ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>"
+        "<ds:Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"></ds:Transform>"
+        "<ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"></ds:Transform>"
         "</ds:Transforms>"
-        "<ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>"
-        "<ds:DigestValue>%1</ds:DigestValue>"
+        "<ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"></ds:DigestMethod>"
+        "<ds:DigestValue>%2</ds:DigestValue>"
+        "</ds:Reference>"
+        "<ds:Reference Type=\"http://uri.etsi.org/01903#SignedProperties\" URI=\"#SignedProperties\">"
+        "<ds:Transforms>"
+        "<ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"></ds:Transform>"
+        "</ds:Transforms>"
+        "<ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"></ds:DigestMethod>"
+        "<ds:DigestValue>%3</ds:DigestValue>"
         "</ds:Reference>"
         "</ds:SignedInfo>")
-        .arg(QString::fromLatin1(docDigest))
+        .arg(sigAlg, docDigestB64, propsDigestB64)
         .toUtf8();
 
     EVP_MD_CTX *mdCtx = EVP_MD_CTX_new();
@@ -452,6 +542,7 @@ QByteArray Vault::buildAndSignAuthRequest(const QString &challenge, const QStrin
             signature.resize(static_cast<qsizetype>(sigLen));
     }
 
+    const int ecCoordBytes = isEc ? ((EVP_PKEY_bits(pkey) + 7) / 8) : 0;
     if (mdCtx) EVP_MD_CTX_free(mdCtx);
     EVP_PKEY_free(pkey);
 
@@ -460,21 +551,49 @@ QByteArray Vault::buildAndSignAuthRequest(const QString &challenge, const QStrin
         return {};
     }
 
-    const QString certBody = stripPemHeaders(certPem);
+    // XMLDSig / XAdES requires raw IEEE P1363 R||S concatenation for ECDSA,
+    // whereas OpenSSL EVP_DigestSignFinal outputs ASN.1 DER ECDSA_SIG.
+    if (isEc) {
+        const unsigned char *p = reinterpret_cast<const unsigned char *>(signature.constData());
+        ECDSA_SIG *ecSig = d2i_ECDSA_SIG(nullptr, &p, signature.size());
+        if (!ecSig) {
+            if (error) *error = QStringLiteral("Failed to decode OpenSSL ECDSA signature");
+            return {};
+        }
+        const BIGNUM *r = nullptr;
+        const BIGNUM *s = nullptr;
+        ECDSA_SIG_get0(ecSig, &r, &s);
+        QByteArray rawRs(ecCoordBytes * 2, 0);
+        const int rOk = BN_bn2binpad(r, reinterpret_cast<unsigned char *>(rawRs.data()), ecCoordBytes);
+        const int sOk = BN_bn2binpad(s, reinterpret_cast<unsigned char *>(rawRs.data() + ecCoordBytes), ecCoordBytes);
+        ECDSA_SIG_free(ecSig);
+        if (rOk != ecCoordBytes || sOk != ecCoordBytes) {
+            if (error) *error = QStringLiteral("Failed to encode ECDSA R||S signature");
+            return {};
+        }
+        signature = rawRs;
+    }
+
+    // Assemble compact enveloped XAdES-BES AuthTokenRequest matching Exc-C14N byte-for-byte.
     const QString xml = QStringLiteral(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        "<AuthTokenRequest xmlns=\"http://ksef.mf.gov.pl/auth/token/2.0\">\n"
-        "  <Challenge>%1</Challenge>\n"
-        "  <ContextIdentifier><Nip>%2</Nip></ContextIdentifier>\n"
-        "  <SubjectIdentifierType>certificateSubject</SubjectIdentifierType>\n"
-        "  <ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">\n"
-        "    %3\n"
-        "    <ds:SignatureValue>%4</ds:SignatureValue>\n"
-        "    <ds:KeyInfo><ds:X509Data><ds:X509Certificate>%5</ds:X509Certificate></ds:X509Data></ds:KeyInfo>\n"
-        "  </ds:Signature>\n"
-        "</AuthTokenRequest>\n")
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<AuthTokenRequest xmlns=\"http://ksef.mf.gov.pl/auth/token/2.0\">"
+        "<Challenge>%1</Challenge>"
+        "<ContextIdentifier><Nip>%2</Nip></ContextIdentifier>"
+        "<SubjectIdentifierType>certificateSubject</SubjectIdentifierType>"
+        "<ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" Id=\"Signature\">"
+        "%3"
+        "<ds:SignatureValue>%4</ds:SignatureValue>"
+        "<ds:KeyInfo><ds:X509Data><ds:X509Certificate>%5</ds:X509Certificate></ds:X509Data></ds:KeyInfo>"
+        "<ds:Object>"
+        "<xades:QualifyingProperties xmlns:xades=\"http://uri.etsi.org/01903/v1.3.2#\" Target=\"#Signature\">"
+        "%6"
+        "</xades:QualifyingProperties>"
+        "</ds:Object>"
+        "</ds:Signature>"
+        "</AuthTokenRequest>")
         .arg(challenge.toHtmlEscaped(), cleanNip, QString::fromUtf8(signedInfo),
-             QString::fromLatin1(signature.toBase64()), certBody);
+             QString::fromLatin1(signature.toBase64()), certBody, signedPropsXml);
 
     return xml.toUtf8();
 }
