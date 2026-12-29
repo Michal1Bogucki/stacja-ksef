@@ -1,0 +1,1209 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: win
+    width: 1240
+    height: 780
+    minimumWidth: 900
+    minimumHeight: 560
+    visible: true
+    title: qsTr("KSeF Station")
+    color: theme.background
+
+    Material.theme: theme.light ? Material.Light : Material.Dark
+    Material.accent: theme.accent
+    Material.background: theme.background
+    Material.foreground: theme.foreground
+
+    readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool typing: addAccountDialog.opened || masterCertDialog.opened || searchField.activeFocus
+    // Inspector tab: 0 = Preview, 1 = FA XML, 2 = UPO
+    property int inspectorTab: 0
+
+    function formatPln(amount, currency) {
+        const lang = translator.language
+        const cur = currency || "PLN"
+        return Number(amount || 0).toLocaleString(Qt.locale(), "f", 2) + " " + cur
+    }
+
+    function statusColor(status) {
+        if (status === "connected" || status === "paid")
+            return theme.colors.green || "#22c55e"
+        if (status === "expiring" || status === "approved" || status === "syncing")
+            return theme.colors.yellow || "#eab308"
+        if (status === "expired" || status === "error")
+            return theme.colors.red || "#ef4444"
+        return theme.accent
+    }
+
+    function statusLabel(status) {
+        if (status === "new") return qsTr("New")
+        if (status === "approved") return qsTr("Approved")
+        if (status === "paid") return qsTr("Paid")
+        if (status === "connected") return qsTr("Connected")
+        if (status === "syncing") return qsTr("Syncing")
+        if (status === "expiring") return qsTr("Expiring soon")
+        if (status === "expired") return qsTr("Expired")
+        if (status === "error") return qsTr("Error")
+        return qsTr("Ready")
+    }
+
+    function eventBannerText() {
+        const code = backend.lastEventCode
+        if (code === "sync_done")
+            return qsTr("Synced %1 accounts without 2FA").arg(backend.lastEventArg)
+        if (code === "sync_error")
+            return qsTr("Sync error: %1").arg(backend.lastEventArg)
+        if (code === "account_added")
+            return qsTr("Added account: %1").arg(backend.lastEventArg)
+        if (code === "cert_saved")
+            return qsTr("Saved Master Certificate: %1").arg(backend.lastEventArg)
+        if (code === "exported")
+            return qsTr("Exported to %1").arg(backend.lastEventArg)
+        if (code === "demo_loaded")
+            return qsTr("Demo workspace loaded")
+        return ""
+    }
+
+    Shortcut { sequence: "Space"; enabled: !win.typing && !help.opened; onActivated: backend.syncAllAccounts() }
+    Shortcut { sequence: "N"; enabled: !win.typing && !help.opened; onActivated: addAccountDialog.open() }
+    Shortcut { sequence: "C"; enabled: !win.typing && !help.opened; onActivated: masterCertDialog.open() }
+    Shortcut { sequence: "1"; enabled: !win.typing && !help.opened; onActivated: win.inspectorTab = 0 }
+    Shortcut { sequence: "2"; enabled: !win.typing && !help.opened; onActivated: win.inspectorTab = 1 }
+    Shortcut { sequence: "3"; enabled: !win.typing && !help.opened; onActivated: win.inspectorTab = 2 }
+    Shortcut { sequence: "/"; enabled: !win.typing && !help.opened; onActivated: searchField.forceActiveFocus() }
+    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "Q"; enabled: !win.typing && !help.opened; onActivated: Qt.quit() }
+
+    Item {
+        anchors.fill: parent
+        LayoutMirroring.enabled: win.rightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            // Top Command Bar
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 62
+                color: theme.colors.lighter_background || theme.background
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 12
+
+                    ColumnLayout {
+                        spacing: 1
+                        Label {
+                            text: qsTr("KSeF Station")
+                            font.pixelSize: 18
+                            font.bold: true
+                        }
+                        Label {
+                            text: qsTr("Multi-NIP Property Management Dashboard")
+                            font.pixelSize: 11
+                            opacity: 0.7
+                        }
+                    }
+
+                    // KPI Summary Pills
+                    Rectangle {
+                        Layout.preferredHeight: 34
+                        implicitWidth: kpiRow.implicitWidth + 24
+                        radius: Math.min(4, theme.radius)
+                        color: theme.background
+                        border.color: theme.colors.selection || "#333"
+
+                        RowLayout {
+                            id: kpiRow
+                            anchors.centerIn: parent
+                            spacing: 16
+
+                            Label {
+                                text: qsTr("%Ln accounts", "", backend.totalAccounts)
+                                font.pixelSize: 12
+                            }
+                            Label {
+                                text: qsTr("Unpaid: %1").arg(win.formatPln(backend.unpaidGrossTotal, "PLN"))
+                                font.pixelSize: 12
+                                font.bold: true
+                            }
+                            Label {
+                                visible: backend.expiringCount > 0
+                                text: qsTr("%Ln expiring", "", backend.expiringCount)
+                                font.pixelSize: 12
+                                font.bold: true
+                                color: theme.colors.yellow || "#eab308"
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Label {
+                        visible: win.eventBannerText().length > 0
+                        text: win.eventBannerText()
+                        font.pixelSize: 12
+                        opacity: 0.8
+                        elide: Text.ElideMiddle
+                        Layout.maximumWidth: 260
+                    }
+
+                    Button {
+                        id: syncAllButton
+                        objectName: "syncAllButton"
+                        highlighted: true
+                        enabled: !backend.syncing
+                        leftPadding: 16
+                        rightPadding: 16
+                        Material.roundedScale: theme.radius
+                        onClicked: backend.syncAllAccounts()
+                        background: Rectangle {
+                            implicitHeight: 36
+                            radius: theme.radius
+                            color: syncAllButton.enabled ? theme.accent : (theme.colors.selection || "#444")
+                            opacity: syncAllButton.pressed ? 0.85 : 1.0
+                        }
+                        contentItem: Label {
+                            text: backend.syncing ? qsTr("Syncing...") : qsTr("Sync all")
+                            color: theme.accentForeground
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            font.bold: true
+                        }
+                    }
+
+                    Button {
+                        id: langToggleButton
+                        objectName: "langToggleButton"
+                        flat: true
+                        Material.roundedScale: theme.radius
+                        text: translator.language.startsWith("pl") ? "PL" : "EN"
+                        onClicked: translator.setOverrideLanguage(translator.language.startsWith("pl") ? "en" : "pl")
+                    }
+
+                    Button {
+                        flat: true
+                        Material.roundedScale: theme.radius
+                        text: "?"
+                        onClicked: help.open()
+                    }
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: theme.colors.selection || "#333"
+                }
+            }
+
+            // Main 3-Pane Workspace: Accounts Sidebar | Invoice Inbox | Invoice/XML/UPO Inspector
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+
+                // Pane 1: Accounts & Master Certificate Sidebar
+                Rectangle {
+                    Layout.preferredWidth: 290
+                    Layout.fillHeight: true
+                    color: theme.colors.lighter_background || theme.background
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 10
+
+                        // Master Certificate Card
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: certCol.implicitHeight + 20
+                            radius: theme.radius
+                            color: theme.background
+                            border.color: backend.masterCert.configured ? theme.accent : (theme.colors.selection || "#444")
+
+                            ColumnLayout {
+                                id: certCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 4
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label {
+                                        text: qsTr("Master Certificate (Type 1)")
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Label {
+                                        text: backend.masterCert.configured
+                                              ? qsTr("%Ln days", "", Math.max(0, backend.masterCert.daysUntilExpiry))
+                                              : qsTr("Not set")
+                                        font.pixelSize: 11
+                                        color: backend.masterCert.configured ? theme.accent : (theme.colors.yellow || "#eab308")
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: backend.masterCert.configured
+                                          ? backend.masterCert.label
+                                          : qsTr("One certificate authenticates all NIPs without 2FA")
+                                    font.pixelSize: 11
+                                    opacity: 0.78
+                                    wrapMode: Text.Wrap
+                                }
+                                Button {
+                                    Layout.fillWidth: true
+                                    Material.roundedScale: theme.radius
+                                    text: backend.masterCert.configured ? qsTr("Configure certificate") : qsTr("Set up certificate")
+                                    onClicked: masterCertDialog.open()
+                                }
+                            }
+                        }
+
+                        // "All Properties" Overview Selector
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 40
+                            radius: Math.min(4, theme.radius)
+                            color: backend.selectedAccountId === "" ? theme.colors.selection : "transparent"
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                Label {
+                                    text: qsTr("All properties")
+                                    font.bold: backend.selectedAccountId === ""
+                                    Layout.fillWidth: true
+                                }
+                                Label {
+                                    text: backend.totalInvoices
+                                    font.pixelSize: 12
+                                    opacity: 0.8
+                                }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: backend.selectedAccountId = ""
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: qsTr("Managed entities (NIP)")
+                                font.pixelSize: 11
+                                font.bold: true
+                                opacity: 0.7
+                                Layout.fillWidth: true
+                            }
+                            Button {
+                                objectName: "addAccountButton"
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                text: qsTr("+ Add")
+                                onClicked: addAccountDialog.open()
+                            }
+                        }
+
+                        ListView {
+                            id: accountList
+                            objectName: "accountList"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            spacing: 4
+                            model: backend.accounts
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: ListView.view.width
+                                height: 64
+                                radius: Math.min(4, theme.radius)
+                                color: backend.selectedAccountId === modelData.id ? theme.colors.selection : "transparent"
+                                border.color: modelData.expiringSoon || modelData.expired
+                                              ? (theme.colors.yellow || "#eab308")
+                                              : "transparent"
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    spacing: 8
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 8
+                                        Layout.preferredHeight: 8
+                                        radius: 4
+                                        color: win.statusColor(modelData.status)
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.name
+                                            font.pixelSize: 13
+                                            font.bold: backend.selectedAccountId === modelData.id
+                                            elide: Text.ElideRight
+                                        }
+                                        RowLayout {
+                                            spacing: 6
+                                            Label {
+                                                text: "NIP " + modelData.nip
+                                                font.pixelSize: 11
+                                                opacity: 0.72
+                                            }
+                                            Label {
+                                                text: modelData.authMode === "master_cert" ? qsTr("Cert") : qsTr("Token")
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                color: theme.accent
+                                            }
+                                            Label {
+                                                visible: modelData.expiringSoon || modelData.expired
+                                                text: modelData.expired
+                                                      ? qsTr("Expired")
+                                                      : qsTr("%Ln d", "", Math.max(0, modelData.daysUntilExpiry))
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                color: modelData.expired ? (theme.colors.red || "#ef4444")
+                                                                         : (theme.colors.yellow || "#eab308")
+                                            }
+                                        }
+                                    }
+
+                                    Label {
+                                        text: modelData.invoiceCount
+                                        font.pixelSize: 12
+                                        opacity: 0.8
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: backend.selectedAccountId = modelData.id
+                                }
+                            }
+                        }
+
+                        Label {
+                            visible: backend.totalAccounts === 0
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: qsTr("Press N to add a property NIP")
+                            opacity: 0.7
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.right: parent.right
+                        width: 1
+                        color: theme.colors.selection || "#333"
+                    }
+                }
+
+                // Pane 2: Unified Multi-Property Invoice Inbox
+                Item {
+                    Layout.preferredWidth: 410
+                    Layout.fillHeight: true
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 8
+
+                        TextField {
+                            id: searchField
+                            objectName: "searchField"
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Search by seller, NIP, invoice or KSeF number...")
+                            text: backend.searchQuery
+                            onTextChanged: backend.searchQuery = text
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            ComboBox {
+                                Layout.fillWidth: true
+                                Material.roundedScale: theme.radius
+                                model: [
+                                    { label: qsTr("All directions"), value: "all" },
+                                    { label: qsTr("Cost invoices"), value: "cost" },
+                                    { label: qsTr("Sales invoices"), value: "sales" }
+                                ]
+                                textRole: "label"
+                                onActivated: backend.directionFilter = model[currentIndex].value
+                            }
+
+                            ComboBox {
+                                Layout.fillWidth: true
+                                Material.roundedScale: theme.radius
+                                model: [
+                                    { label: qsTr("All statuses"), value: "all" },
+                                    { label: qsTr("New"), value: "new" },
+                                    { label: qsTr("Approved"), value: "approved" },
+                                    { label: qsTr("Paid"), value: "paid" }
+                                ]
+                                textRole: "label"
+                                onActivated: backend.statusFilter = model[currentIndex].value
+                            }
+                        }
+
+                        ListView {
+                            id: invoiceList
+                            objectName: "invoiceList"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            spacing: 6
+                            model: backend.filteredInvoices
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: ListView.view.width
+                                height: 84
+                                radius: Math.min(4, theme.radius)
+                                color: backend.selectedKsefNumber === modelData.ksefNumber
+                                       ? theme.colors.selection
+                                       : (theme.colors.lighter_background || theme.background)
+                                border.color: backend.selectedKsefNumber === modelData.ksefNumber
+                                              ? theme.accent
+                                              : "transparent"
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 3
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.sellerName
+                                            font.pixelSize: 13
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            text: win.formatPln(modelData.grossAmount, modelData.currency)
+                                            font.pixelSize: 13
+                                            font.bold: true
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.accountName
+                                            font.pixelSize: 11
+                                            opacity: 0.78
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            text: win.statusLabel(modelData.status)
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                            color: win.statusColor(modelData.status)
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.invoiceNumber
+                                            font.pixelSize: 11
+                                            opacity: 0.7
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            text: qsTr("Due: %1").arg(modelData.dueDate || "-")
+                                            font.pixelSize: 11
+                                            opacity: 0.7
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: backend.selectedKsefNumber = modelData.ksefNumber
+                                }
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: invoiceList.count === 0
+                                text: qsTr("No invoices match the current filter")
+                                opacity: 0.7
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.right: parent.right
+                        width: 1
+                        color: theme.colors.selection || "#333"
+                    }
+                }
+
+                // Pane 3: Invoice Preview / FA XML / UPO Inspector
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+
+                    Label {
+                        anchors.centerIn: parent
+                        visible: !backend.selectedInvoice.ksefNumber
+                        text: qsTr("Select an invoice to inspect FA XML and UPO")
+                        opacity: 0.7
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 12
+                        visible: !!backend.selectedInvoice.ksefNumber
+
+                        // Header & Actions
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: backend.selectedInvoice.invoiceNumber || ""
+                                    font.pixelSize: 20
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("KSeF: %1").arg(backend.selectedInvoice.ksefNumber || "")
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    opacity: 0.75
+                                    elide: Text.ElideMiddle
+                                }
+                            }
+
+                            Button {
+                                Material.roundedScale: theme.radius
+                                text: qsTr("Approve")
+                                enabled: backend.selectedInvoice.status !== "approved"
+                                onClicked: backend.setInvoiceStatus(backend.selectedInvoice.ksefNumber, "approved")
+                            }
+                            Button {
+                                id: markPaidButton
+                                Material.roundedScale: theme.radius
+                                highlighted: backend.selectedInvoice.status !== "paid"
+                                enabled: backend.selectedInvoice.status !== "paid"
+                                leftPadding: 14
+                                rightPadding: 14
+                                onClicked: backend.setInvoiceStatus(backend.selectedInvoice.ksefNumber, "paid")
+                                background: Rectangle {
+                                    implicitHeight: 36
+                                    radius: theme.radius
+                                    color: markPaidButton.enabled ? theme.accent : (theme.colors.selection || "#444")
+                                    opacity: markPaidButton.pressed ? 0.85 : 1.0
+                                }
+                                contentItem: Label {
+                                    text: qsTr("Mark paid")
+                                    color: markPaidButton.enabled ? theme.accentForeground : theme.foreground
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    font.bold: markPaidButton.enabled
+                                }
+                            }
+                        }
+
+                        // Inspector Mode Tabs (Preview / XML / UPO)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Button {
+                                flat: win.inspectorTab !== 0
+                                highlighted: win.inspectorTab === 0
+                                leftPadding: 14
+                                rightPadding: 14
+                                Material.roundedScale: theme.radius
+                                onClicked: win.inspectorTab = 0
+                                background: Rectangle {
+                                    implicitHeight: 34
+                                    radius: theme.radius
+                                    color: win.inspectorTab === 0 ? theme.accent : "transparent"
+                                }
+                                contentItem: Label {
+                                    text: qsTr("Preview")
+                                    color: win.inspectorTab === 0 ? theme.accentForeground : theme.foreground
+                                    font.bold: win.inspectorTab === 0
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                            Button {
+                                flat: win.inspectorTab !== 1
+                                highlighted: win.inspectorTab === 1
+                                leftPadding: 14
+                                rightPadding: 14
+                                Material.roundedScale: theme.radius
+                                onClicked: win.inspectorTab = 1
+                                background: Rectangle {
+                                    implicitHeight: 34
+                                    radius: theme.radius
+                                    color: win.inspectorTab === 1 ? theme.accent : "transparent"
+                                }
+                                contentItem: Label {
+                                    text: qsTr("FA XML")
+                                    color: win.inspectorTab === 1 ? theme.accentForeground : theme.foreground
+                                    font.bold: win.inspectorTab === 1
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                            Button {
+                                flat: win.inspectorTab !== 2
+                                highlighted: win.inspectorTab === 2
+                                leftPadding: 14
+                                rightPadding: 14
+                                Material.roundedScale: theme.radius
+                                onClicked: win.inspectorTab = 2
+                                background: Rectangle {
+                                    implicitHeight: 34
+                                    radius: theme.radius
+                                    color: win.inspectorTab === 2 ? theme.accent : "transparent"
+                                }
+                                contentItem: Label {
+                                    text: qsTr("UPO")
+                                    color: win.inspectorTab === 2 ? theme.accentForeground : theme.foreground
+                                    font.bold: win.inspectorTab === 2
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Button {
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                text: qsTr("Export HTML")
+                                onClicked: backend.exportInvoiceHtml(backend.selectedInvoice.ksefNumber, translator.language)
+                            }
+                            Button {
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                text: qsTr("Export XML")
+                                onClicked: backend.exportInvoiceXml(backend.selectedInvoice.ksefNumber)
+                            }
+                        }
+
+                        StackLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            currentIndex: win.inspectorTab
+
+                            // Tab 0: Structured Human-Readable Preview
+                            Item {
+                                Flickable {
+                                    anchors.fill: parent
+                                    contentHeight: previewCol.implicitHeight
+                                    clip: true
+
+                                    ColumnLayout {
+                                        id: previewCol
+                                        width: parent.width
+                                        spacing: 12
+
+                                        // Parties Grid
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 12
+
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                implicitHeight: sellerCol.implicitHeight + 20
+                                                radius: theme.radius
+                                                color: theme.colors.lighter_background || theme.background
+
+                                                ColumnLayout {
+                                                    id: sellerCol
+                                                    anchors.fill: parent
+                                                    anchors.margins: 10
+                                                    spacing: 3
+                                                    Label { text: qsTr("Seller"); font.pixelSize: 11; opacity: 0.7 }
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: backend.selectedInvoice.sellerName || ""
+                                                        font.bold: true
+                                                        wrapMode: Text.Wrap
+                                                    }
+                                                    Label {
+                                                        text: "NIP: " + (backend.selectedInvoice.sellerNip || "")
+                                                        font.pixelSize: 12
+                                                        opacity: 0.8
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                implicitHeight: buyerCol.implicitHeight + 20
+                                                radius: theme.radius
+                                                color: theme.colors.lighter_background || theme.background
+
+                                                ColumnLayout {
+                                                    id: buyerCol
+                                                    anchors.fill: parent
+                                                    anchors.margins: 10
+                                                    spacing: 3
+                                                    Label { text: qsTr("Buyer"); font.pixelSize: 11; opacity: 0.7 }
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: backend.selectedInvoice.buyerName || ""
+                                                        font.bold: true
+                                                        wrapMode: Text.Wrap
+                                                    }
+                                                    Label {
+                                                        text: "NIP: " + (backend.selectedInvoice.buyerNip || "")
+                                                        font.pixelSize: 12
+                                                        opacity: 0.8
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Dates & Bank Account
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: metaGrid.implicitHeight + 20
+                                            radius: theme.radius
+                                            color: theme.colors.lighter_background || theme.background
+
+                                            GridLayout {
+                                                id: metaGrid
+                                                anchors.fill: parent
+                                                anchors.margins: 10
+                                                columns: 2
+                                                columnSpacing: 16
+                                                rowSpacing: 4
+
+                                                Label { text: qsTr("Issue date"); opacity: 0.7; font.pixelSize: 12 }
+                                                Label { text: backend.selectedInvoice.issueDate || "-"; font.pixelSize: 12 }
+
+                                                Label { text: qsTr("Due date"); opacity: 0.7; font.pixelSize: 12 }
+                                                Label { text: backend.selectedInvoice.dueDate || "-"; font.bold: true; font.pixelSize: 12 }
+
+                                                Label { text: qsTr("Bank account"); opacity: 0.7; font.pixelSize: 12 }
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: backend.selectedInvoice.bankAccount || "-"
+                                                    font.family: "monospace"
+                                                    font.pixelSize: 12
+                                                    elide: Text.ElideMiddle
+                                                }
+                                            }
+                                        }
+
+                                        // Line Items
+                                        Label { text: qsTr("Line items"); font.bold: true; font.pixelSize: 13 }
+
+                                        Repeater {
+                                            model: backend.selectedInvoice.lines || []
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                Layout.fillWidth: true
+                                                implicitHeight: lineRow.implicitHeight + 16
+                                                radius: Math.min(4, theme.radius)
+                                                color: theme.colors.lighter_background || theme.background
+
+                                                RowLayout {
+                                                    id: lineRow
+                                                    anchors.fill: parent
+                                                    anchors.margins: 8
+                                                    spacing: 8
+
+                                                    ColumnLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 2
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            text: modelData.name
+                                                            wrapMode: Text.Wrap
+                                                            font.pixelSize: 12
+                                                        }
+                                                        Label {
+                                                            text: modelData.quantity + " " + modelData.unit + " × "
+                                                                  + win.formatPln(modelData.unitNetPrice, backend.selectedInvoice.currency)
+                                                                  + " (VAT " + modelData.vatRate + "%)"
+                                                            font.pixelSize: 11
+                                                            opacity: 0.72
+                                                        }
+                                                    }
+
+                                                    Label {
+                                                        text: win.formatPln(modelData.netAmount, backend.selectedInvoice.currency)
+                                                        font.bold: true
+                                                        font.pixelSize: 12
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Financial Totals
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: totCol.implicitHeight + 20
+                                            radius: theme.radius
+                                            color: theme.colors.lighter_background || theme.background
+
+                                            ColumnLayout {
+                                                id: totCol
+                                                anchors.fill: parent
+                                                anchors.margins: 10
+                                                spacing: 4
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    Label { text: qsTr("Net total"); opacity: 0.75; Layout.fillWidth: true }
+                                                    Label { text: win.formatPln(backend.selectedInvoice.netAmount, backend.selectedInvoice.currency) }
+                                                }
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    Label { text: qsTr("VAT total"); opacity: 0.75; Layout.fillWidth: true }
+                                                    Label { text: win.formatPln(backend.selectedInvoice.vatAmount, backend.selectedInvoice.currency) }
+                                                }
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    Label { text: qsTr("Gross total"); font.bold: true; font.pixelSize: 15; Layout.fillWidth: true }
+                                                    Label {
+                                                        text: win.formatPln(backend.selectedInvoice.grossAmount, backend.selectedInvoice.currency)
+                                                        font.bold: true
+                                                        font.pixelSize: 15
+                                                        color: theme.accent
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Tab 1: Raw FA(2)/FA(3) XML Viewer
+                            Item {
+                                ScrollView {
+                                    anchors.fill: parent
+                                    TextArea {
+                                        readOnly: true
+                                        selectByMouse: true
+                                        wrapMode: TextEdit.WrapAnywhere
+                                        font.family: "monospace"
+                                        font.pixelSize: 12
+                                        text: backend.selectedInvoice.rawXml || ""
+                                    }
+                                }
+                            }
+
+                            // Tab 2: Official UPO Confirmation Viewer
+                            Item {
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    spacing: 10
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: upoGrid.implicitHeight + 20
+                                        radius: theme.radius
+                                        color: theme.colors.lighter_background || theme.background
+
+                                        GridLayout {
+                                            id: upoGrid
+                                            anchors.fill: parent
+                                            anchors.margins: 10
+                                            columns: 2
+                                            columnSpacing: 16
+                                            rowSpacing: 4
+
+                                            Label { text: qsTr("Session reference"); opacity: 0.7; font.pixelSize: 12 }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: backend.selectedInvoice.upoReference || "-"
+                                                font.family: "monospace"
+                                                font.pixelSize: 12
+                                                elide: Text.ElideMiddle
+                                            }
+
+                                            Label { text: qsTr("Received at"); opacity: 0.7; font.pixelSize: 12 }
+                                            Label { text: backend.selectedInvoice.upoTimestamp || "-"; font.pixelSize: 12 }
+
+                                            Label { text: qsTr("Document SHA-256"); opacity: 0.7; font.pixelSize: 12 }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: backend.selectedInvoice.upoHash || "-"
+                                                font.family: "monospace"
+                                                font.pixelSize: 11
+                                                elide: Text.ElideMiddle
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Item { Layout.fillWidth: true }
+                                        Button {
+                                            Material.roundedScale: theme.radius
+                                            text: qsTr("Export UPO XML")
+                                            onClicked: backend.exportUpoXml(backend.selectedInvoice.ksefNumber)
+                                        }
+                                    }
+
+                                    ScrollView {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        TextArea {
+                                            readOnly: true
+                                            selectByMouse: true
+                                            wrapMode: TextEdit.WrapAnywhere
+                                            font.family: "monospace"
+                                            font.pixelSize: 12
+                                            text: backend.selectedInvoice.upoXml || ""
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Dialog: Add Managed Property Account
+    Dialog {
+        id: addAccountDialog
+        objectName: "addAccountDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Add managed property (NIP)")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || "#444"
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        onOpened: {
+            accNameField.text = ""
+            accNipField.text = ""
+            accTokenField.text = ""
+            accExpiryField.text = ""
+            accAuthCombo.currentIndex = 0
+            accEnvCombo.currentIndex = 0
+            accNameField.forceActiveFocus()
+        }
+
+        onAccepted: {
+            const auth = accAuthCombo.currentIndex === 0 ? "master_cert" : "ksef_token"
+            const envs = ["demo", "test", "prod"]
+            const env = envs[accEnvCombo.currentIndex] || "demo"
+            backend.addAccount(accNameField.text, accNipField.text, auth, env, accTokenField.text, accExpiryField.text)
+        }
+
+        ColumnLayout {
+            implicitWidth: 420
+            spacing: 10
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            TextField {
+                id: accNameField
+                objectName: "accNameField"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 420
+                placeholderText: qsTr("Property / Entity name (e.g. WM ul. Kwiatowa 5)")
+            }
+
+            TextField {
+                id: accNipField
+                objectName: "accNipField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("10-digit NIP")
+            }
+
+            Label {
+                visible: accNipField.text.length > 0 && !backend.validateNip(accNipField.text)
+                text: qsTr("Invalid Polish NIP checksum")
+                color: theme.colors.red || "#ef4444"
+                font.pixelSize: 11
+            }
+
+            ComboBox {
+                id: accAuthCombo
+                Layout.fillWidth: true
+                Material.roundedScale: theme.radius
+                model: [
+                    qsTr("Master Certificate Type 1 (no 2FA, recommended)"),
+                    qsTr("Per-account KSeF Token (encrypted)")
+                ]
+            }
+
+            ComboBox {
+                id: accEnvCombo
+                Layout.fillWidth: true
+                Material.roundedScale: theme.radius
+                model: [
+                    qsTr("Demo / Mock mode (offline simulation)"),
+                    qsTr("KSeF Test (api-test.ksef.mf.gov.pl)"),
+                    qsTr("KSeF Production (api.ksef.mf.gov.pl)")
+                ]
+            }
+
+            TextField {
+                id: accTokenField
+                Layout.fillWidth: true
+                visible: accAuthCombo.currentIndex === 1
+                echoMode: TextInput.Password
+                placeholderText: qsTr("KSeF Token (stored encrypted with AES-256-GCM)")
+            }
+
+            TextField {
+                id: accExpiryField
+                Layout.fillWidth: true
+                placeholderText: qsTr("Expiry date YYYY-MM-DD (optional)")
+            }
+        }
+    }
+
+    // Dialog: Configure Master Certificate Type 1
+    Dialog {
+        id: masterCertDialog
+        objectName: "masterCertDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Master KSeF Certificate (Type 1)")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || "#444"
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        onOpened: {
+            certLabelField.text = backend.masterCert.label || ""
+            certNipField.text = backend.masterCert.ownerNip || ""
+            certExpiryField.text = backend.masterCert.expiryDate || ""
+            certPemField.text = ""
+            certKeyField.text = ""
+            certLabelField.forceActiveFocus()
+        }
+
+        onAccepted: {
+            backend.configureMasterCert(certLabelField.text, certNipField.text,
+                                        certPemField.text, certKeyField.text, certExpiryField.text)
+        }
+
+        ColumnLayout {
+            implicitWidth: 460
+            spacing: 10
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                opacity: 0.8
+                text: qsTr("One KSeF Certificate Type 1 authenticates all properties that granted permissions to your company NIP — valid up to 2 years with zero 2FA.")
+            }
+
+            TextField {
+                id: certLabelField
+                Layout.fillWidth: true
+                Layout.preferredWidth: 460
+                placeholderText: qsTr("Certificate label (e.g. Property Manager Co.)")
+            }
+
+            TextField {
+                id: certNipField
+                Layout.fillWidth: true
+                placeholderText: qsTr("Property manager NIP (10 digits)")
+            }
+
+            TextField {
+                id: certExpiryField
+                Layout.fillWidth: true
+                placeholderText: qsTr("Expiry date YYYY-MM-DD (default: +2 years)")
+            }
+
+            TextField {
+                id: certPemField
+                Layout.fillWidth: true
+                placeholderText: qsTr("X.509 Certificate PEM (optional for demo)")
+            }
+
+            TextField {
+                id: certKeyField
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: qsTr("Private Key PEM (encrypted at rest)")
+            }
+        }
+    }
+
+    // Keyboard Shortcuts Help Overlay
+    Popup {
+        id: help
+        objectName: "help"
+        anchors.centerIn: parent
+        modal: true
+        focus: true
+        padding: 24
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || "#444"
+            radius: theme.radius
+        }
+
+        ColumnLayout {
+            spacing: 8
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label { text: qsTr("Keyboard shortcuts"); font.pixelSize: 16; font.bold: true }
+            Label { text: qsTr("Space — Sync all KSeF accounts") }
+            Label { text: qsTr("N — Add managed property (NIP)") }
+            Label { text: qsTr("C — Configure Master Certificate Type 1") }
+            Label { text: qsTr("1 / 2 / 3 — Switch Preview / FA XML / UPO") }
+            Label { text: qsTr("/ — Search invoices") }
+            Label { text: qsTr("? — Toggle this help") }
+            Label { text: qsTr("Q — Quit") }
+        }
+    }
+}

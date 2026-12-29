@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=KSeF Station
+Name[pl]=Stacja KSeF
+Name[da]=KSeF Station
+Comment=Multi-NIP Polish KSeF 2.0 management dashboard without 2FA
+Comment[pl]=Panel zarządzania wieloma kontami KSeF 2.0 (wspólnoty mieszkaniowe) bez 2FA
+Comment[da]=Multi-NIP KSeF 2.0-kontrolpanel uden 2FA
+Exec=ksefstation
+Icon=ksefstation
+Categories=Office;Finance;
+Terminal=false
+StartupWMClass=ksefstation

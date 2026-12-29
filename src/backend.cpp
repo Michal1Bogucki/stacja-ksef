@@ -1,0 +1,507 @@
+#include "backend.h"
+
+#include <QDate>
+#include <QDir>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QUuid>
+
+#include "faparser.h"
+
+namespace {
+
+QString sanitizeFilename(const QString &raw) {
+    QString out;
+    out.reserve(raw.size());
+    for (const QChar c : raw)
+        out += (c.isLetterOrNumber() || c == '-' || c == '_') ? c : QChar('_');
+    return out;
+}
+
+} // namespace
+
+Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loadDemoIfEmpty, QObject *parent)
+    : QObject(parent), m_vault(vaultPath, masterSecret), m_client(this) {
+    connect(&m_client, &KsefClient::accountSynced, this,
+            [this](const QString &accountId, const QVector<KsefInvoice> &fetched, const QString &) {
+        for (KsefAccount &a : m_accounts) {
+            if (a.id == accountId) {
+                a.lastSync = QDateTime::currentDateTime();
+                a.lastError.clear();
+                a.status = a.isExpired() ? QStringLiteral("expired")
+                         : a.isExpiringSoon() ? QStringLiteral("expiring")
+                         : QStringLiteral("connected");
+                break;
+            }
+        }
+        // Upsert invoices by KSeF number, preserving local workflow status (approved/paid).
+        for (const KsefInvoice &incoming : fetched) {
+            bool found = false;
+            for (KsefInvoice &existing : m_invoices) {
+                if (existing.ksefNumber == incoming.ksefNumber) {
+                    const QString savedStatus = existing.status;
+                    existing = incoming;
+                    existing.status = savedStatus;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                m_invoices.prepend(incoming);
+        }
+        if (m_pendingSyncs > 0)
+            --m_pendingSyncs;
+        persist();
+        ensureValidSelection();
+        if (m_pendingSyncs == 0)
+            setEvent(QStringLiteral("sync_done"), QString::number(m_accounts.size()));
+        emit syncingChanged();
+        emit stateChanged();
+        emit selectionChanged();
+    });
+
+    connect(&m_client, &KsefClient::accountSyncFailed, this,
+            [this](const QString &accountId, const QString &error) {
+        for (KsefAccount &a : m_accounts) {
+            if (a.id == accountId) {
+                a.status = QStringLiteral("error");
+                a.lastError = error;
+                break;
+            }
+        }
+        if (m_pendingSyncs > 0)
+            --m_pendingSyncs;
+        persist();
+        setEvent(QStringLiteral("sync_error"), error);
+        emit syncingChanged();
+        emit stateChanged();
+    });
+
+    m_vault.load(&m_masterCert, &m_accounts, &m_invoices);
+    if (m_accounts.isEmpty() && loadDemoIfEmpty) {
+        KsefClient::buildDemoWorkspace(&m_masterCert, &m_accounts, &m_invoices);
+        persist();
+    }
+    ensureValidSelection();
+}
+
+QVariantMap Backend::masterCert() const {
+    return {
+        {"configured", m_masterCert.configured},
+        {"label", m_masterCert.label},
+        {"ownerNip", m_masterCert.ownerNip},
+        {"expiryDate", m_masterCert.expiryDate.isValid() ? m_masterCert.expiryDate.toString(Qt::ISODate) : QString()},
+        {"daysUntilExpiry", m_masterCert.daysUntilExpiry()},
+        {"expired", m_masterCert.isExpired()},
+        {"expiringSoon", m_masterCert.isExpiringSoon()},
+        {"fingerprint", m_masterCert.fingerprintSha256},
+    };
+}
+
+QVariantList Backend::accounts() const {
+    QVariantList list;
+    list.reserve(m_accounts.size());
+    for (const KsefAccount &a : m_accounts) {
+        int total = 0;
+        int unread = 0;
+        for (const KsefInvoice &inv : m_invoices) {
+            if (inv.accountId == a.id) {
+                ++total;
+                if (inv.status == QStringLiteral("new"))
+                    ++unread;
+            }
+        }
+        list.push_back(QVariantMap{
+            {"id", a.id},
+            {"name", a.name},
+            {"nip", a.nip},
+            {"authMode", a.authMode},
+            {"environment", a.environment},
+            {"expiryDate", a.expiryDate.isValid() ? a.expiryDate.toString(Qt::ISODate) : QString()},
+            {"daysUntilExpiry", a.daysUntilExpiry()},
+            {"expired", a.isExpired()},
+            {"expiringSoon", a.isExpiringSoon()},
+            {"status", a.status},
+            {"lastSync", a.lastSync.isValid() ? a.lastSync.toString(QStringLiteral("yyyy-MM-dd HH:mm")) : QString()},
+            {"lastError", a.lastError},
+            {"invoiceCount", total},
+            {"unreadCount", unread},
+        });
+    }
+    return list;
+}
+
+QVariantList Backend::filteredInvoices() const {
+    QVariantList list;
+    const QString needle = m_searchQuery.trimmed().toLower();
+    for (const KsefInvoice &inv : m_invoices) {
+        if (!m_selectedAccountId.isEmpty() && inv.accountId != m_selectedAccountId)
+            continue;
+        if (m_directionFilter != QStringLiteral("all") && inv.direction != m_directionFilter)
+            continue;
+        if (m_statusFilter != QStringLiteral("all") && inv.status != m_statusFilter)
+            continue;
+        if (!needle.isEmpty()) {
+            const bool match = inv.invoiceNumber.toLower().contains(needle)
+                               || inv.sellerName.toLower().contains(needle)
+                               || inv.buyerName.toLower().contains(needle)
+                               || inv.accountName.toLower().contains(needle)
+                               || inv.ksefNumber.toLower().contains(needle)
+                               || inv.sellerNip.contains(needle)
+                               || inv.accountNip.contains(needle);
+            if (!match)
+                continue;
+        }
+        list.push_back(QVariantMap{
+            {"ksefNumber", inv.ksefNumber},
+            {"accountId", inv.accountId},
+            {"accountName", inv.accountName},
+            {"accountNip", inv.accountNip},
+            {"invoiceNumber", inv.invoiceNumber},
+            {"issueDate", inv.issueDate},
+            {"dueDate", inv.dueDate},
+            {"sellerName", inv.sellerName},
+            {"sellerNip", inv.sellerNip},
+            {"buyerName", inv.buyerName},
+            {"buyerNip", inv.buyerNip},
+            {"netAmount", inv.netAmount},
+            {"vatAmount", inv.vatAmount},
+            {"grossAmount", inv.grossAmount},
+            {"currency", inv.currency},
+            {"direction", inv.direction},
+            {"status", inv.status},
+        });
+    }
+    return list;
+}
+
+QVariantMap Backend::selectedInvoice() const {
+    const KsefInvoice *inv = findInvoice(m_selectedKsefNumber);
+    if (!inv)
+        return {};
+    QVariantList lines;
+    for (const InvoiceLine &l : inv->lines) {
+        lines.push_back(QVariantMap{
+            {"number", l.number},
+            {"name", l.name},
+            {"unit", l.unit},
+            {"quantity", l.quantity},
+            {"unitNetPrice", l.unitNetPrice},
+            {"netAmount", l.netAmount},
+            {"vatRate", l.vatRate},
+        });
+    }
+    return {
+        {"ksefNumber", inv->ksefNumber},
+        {"accountId", inv->accountId},
+        {"accountName", inv->accountName},
+        {"accountNip", inv->accountNip},
+        {"invoiceNumber", inv->invoiceNumber},
+        {"issueDate", inv->issueDate},
+        {"dueDate", inv->dueDate},
+        {"sellerName", inv->sellerName},
+        {"sellerNip", inv->sellerNip},
+        {"buyerName", inv->buyerName},
+        {"buyerNip", inv->buyerNip},
+        {"netAmount", inv->netAmount},
+        {"vatAmount", inv->vatAmount},
+        {"grossAmount", inv->grossAmount},
+        {"currency", inv->currency},
+        {"bankAccount", inv->bankAccount},
+        {"direction", inv->direction},
+        {"status", inv->status},
+        {"rawXml", inv->rawXml},
+        {"upoReference", inv->upoReference},
+        {"upoTimestamp", inv->upoTimestamp},
+        {"upoHash", inv->upoHash},
+        {"upoXml", inv->upoXml},
+        {"lines", lines},
+    };
+}
+
+void Backend::setSelectedAccountId(const QString &accountId) {
+    if (m_selectedAccountId == accountId)
+        return;
+    m_selectedAccountId = accountId;
+    ensureValidSelection();
+    emit stateChanged();
+    emit selectionChanged();
+}
+
+void Backend::setSelectedKsefNumber(const QString &ksefNumber) {
+    if (m_selectedKsefNumber == ksefNumber)
+        return;
+    m_selectedKsefNumber = ksefNumber;
+    emit selectionChanged();
+}
+
+void Backend::setSearchQuery(const QString &query) {
+    if (m_searchQuery == query)
+        return;
+    m_searchQuery = query;
+    ensureValidSelection();
+    emit stateChanged();
+    emit selectionChanged();
+}
+
+void Backend::setDirectionFilter(const QString &direction) {
+    if (m_directionFilter == direction)
+        return;
+    m_directionFilter = direction;
+    ensureValidSelection();
+    emit stateChanged();
+    emit selectionChanged();
+}
+
+void Backend::setStatusFilter(const QString &status) {
+    if (m_statusFilter == status)
+        return;
+    m_statusFilter = status;
+    ensureValidSelection();
+    emit stateChanged();
+    emit selectionChanged();
+}
+
+int Backend::expiringCount() const {
+    int count = 0;
+    if (m_masterCert.configured && (m_masterCert.isExpired() || m_masterCert.isExpiringSoon()))
+        ++count;
+    for (const KsefAccount &a : m_accounts) {
+        if (a.isExpired() || a.isExpiringSoon())
+            ++count;
+    }
+    return count;
+}
+
+int Backend::unreadInvoices() const {
+    int count = 0;
+    for (const KsefInvoice &inv : m_invoices) {
+        if (inv.status == QStringLiteral("new"))
+            ++count;
+    }
+    return count;
+}
+
+double Backend::unpaidGrossTotal() const {
+    double sum = 0.0;
+    for (const KsefInvoice &inv : m_invoices) {
+        if (inv.direction == QStringLiteral("cost") && inv.status != QStringLiteral("paid"))
+            sum += inv.grossAmount;
+    }
+    return sum;
+}
+
+bool Backend::validateNip(const QString &nip) const {
+    return Vault::validateNip(nip);
+}
+
+QString Backend::addAccount(const QString &name, const QString &nip, const QString &authMode,
+                            const QString &environment, const QString &ksefToken,
+                            const QString &expiryIso) {
+    const QString trimmedName = name.trimmed();
+    const QString cleanNip = Vault::normalizeNip(nip);
+    if (trimmedName.isEmpty() || !Vault::validateNip(cleanNip))
+        return {};
+
+    KsefAccount acc;
+    acc.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    acc.name = trimmedName;
+    acc.nip = cleanNip;
+    acc.authMode = (authMode == QStringLiteral("ksef_token")) ? QStringLiteral("ksef_token")
+                                                              : QStringLiteral("master_cert");
+    acc.environment = (environment == QStringLiteral("test") || environment == QStringLiteral("prod"))
+                          ? environment
+                          : QStringLiteral("demo");
+    if (acc.authMode == QStringLiteral("ksef_token") && !ksefToken.trimmed().isEmpty())
+        acc.encryptedToken = m_vault.encryptSecret(ksefToken.trimmed());
+
+    acc.expiryDate = QDate::fromString(expiryIso, Qt::ISODate);
+    if (!acc.expiryDate.isValid()) {
+        acc.expiryDate = (acc.authMode == QStringLiteral("master_cert") && m_masterCert.expiryDate.isValid())
+                             ? m_masterCert.expiryDate
+                             : QDate::currentDate().addDays(90);
+    }
+    acc.status = acc.isExpired() ? QStringLiteral("expired")
+               : acc.isExpiringSoon() ? QStringLiteral("expiring")
+               : QStringLiteral("idle");
+
+    m_accounts.push_back(acc);
+    persist();
+    setEvent(QStringLiteral("account_added"), acc.name);
+    emit stateChanged();
+    return acc.id;
+}
+
+bool Backend::removeAccount(const QString &accountId) {
+    bool removed = false;
+    for (int i = 0; i < m_accounts.size(); ++i) {
+        if (m_accounts[i].id == accountId) {
+            m_accounts.removeAt(i);
+            removed = true;
+            break;
+        }
+    }
+    if (!removed)
+        return false;
+
+    m_invoices.removeIf([&](const KsefInvoice &inv) { return inv.accountId == accountId; });
+    if (m_selectedAccountId == accountId)
+        m_selectedAccountId.clear();
+    persist();
+    ensureValidSelection();
+    emit stateChanged();
+    emit selectionChanged();
+    return true;
+}
+
+bool Backend::configureMasterCert(const QString &label, const QString &ownerNip,
+                                  const QString &certPem, const QString &privateKeyPem,
+                                  const QString &expiryIso) {
+    const QString cleanNip = Vault::normalizeNip(ownerNip);
+    if (label.trimmed().isEmpty() || !Vault::validateNip(cleanNip))
+        return false;
+
+    m_masterCert.configured = true;
+    m_masterCert.label = label.trimmed();
+    m_masterCert.ownerNip = cleanNip;
+    m_masterCert.certPem = certPem.trimmed();
+    if (!privateKeyPem.trimmed().isEmpty())
+        m_masterCert.encryptedKeyPem = m_vault.encryptSecret(privateKeyPem.trimmed());
+    m_masterCert.expiryDate = QDate::fromString(expiryIso, Qt::ISODate);
+    if (!m_masterCert.expiryDate.isValid())
+        m_masterCert.expiryDate = QDate::currentDate().addYears(2);
+    m_masterCert.fingerprintSha256 = Vault::sha256Hex(
+        (m_masterCert.certPem.isEmpty() ? cleanNip : m_masterCert.certPem).toUtf8()).left(32).toUpper();
+
+    persist();
+    setEvent(QStringLiteral("cert_saved"), m_masterCert.label);
+    emit stateChanged();
+    return true;
+}
+
+void Backend::syncAllAccounts() {
+    if (m_accounts.isEmpty())
+        return;
+    for (const KsefAccount &a : m_accounts)
+        syncAccount(a.id);
+}
+
+void Backend::syncAccount(const QString &accountId) {
+    for (KsefAccount &a : m_accounts) {
+        if (a.id == accountId) {
+            a.status = QStringLiteral("syncing");
+            ++m_pendingSyncs;
+            emit syncingChanged();
+            emit stateChanged();
+            const QString secret = (a.authMode == QStringLiteral("master_cert"))
+                                       ? m_vault.decryptSecret(m_masterCert.encryptedKeyPem)
+                                       : m_vault.decryptSecret(a.encryptedToken);
+            m_client.syncAccount(a, m_masterCert, secret);
+            return;
+        }
+    }
+}
+
+void Backend::setInvoiceStatus(const QString &ksefNumber, const QString &status) {
+    if (status != QStringLiteral("new") && status != QStringLiteral("approved") && status != QStringLiteral("paid"))
+        return;
+    for (KsefInvoice &inv : m_invoices) {
+        if (inv.ksefNumber == ksefNumber) {
+            inv.status = status;
+            persist();
+            emit stateChanged();
+            emit selectionChanged();
+            return;
+        }
+    }
+}
+
+QString Backend::exportInvoiceHtml(const QString &ksefNumber, const QString &language, const QString &directory) {
+    const KsefInvoice *inv = findInvoice(ksefNumber);
+    if (!inv)
+        return {};
+    const QString html = FaParser::renderInvoiceHtml(*inv, language);
+    const QString file = sanitizeFilename(inv->invoiceNumber) + QStringLiteral(".html");
+    const QString saved = writeExportFile(directory, file, html.toUtf8());
+    if (!saved.isEmpty())
+        setEvent(QStringLiteral("exported"), saved);
+    return saved;
+}
+
+QString Backend::exportInvoiceXml(const QString &ksefNumber, const QString &directory) {
+    const KsefInvoice *inv = findInvoice(ksefNumber);
+    if (!inv || inv->rawXml.isEmpty())
+        return {};
+    const QString file = sanitizeFilename(inv->ksefNumber) + QStringLiteral(".xml");
+    const QString saved = writeExportFile(directory, file, inv->rawXml.toUtf8());
+    if (!saved.isEmpty())
+        setEvent(QStringLiteral("exported"), saved);
+    return saved;
+}
+
+QString Backend::exportUpoXml(const QString &ksefNumber, const QString &directory) {
+    const KsefInvoice *inv = findInvoice(ksefNumber);
+    if (!inv || inv->upoXml.isEmpty())
+        return {};
+    const QString file = sanitizeFilename(inv->ksefNumber) + QStringLiteral("_UPO.xml");
+    const QString saved = writeExportFile(directory, file, inv->upoXml.toUtf8());
+    if (!saved.isEmpty())
+        setEvent(QStringLiteral("exported"), saved);
+    return saved;
+}
+
+void Backend::loadDemoWorkspace() {
+    m_selectedAccountId.clear();
+    m_searchQuery.clear();
+    m_directionFilter = QStringLiteral("all");
+    m_statusFilter = QStringLiteral("all");
+    KsefClient::buildDemoWorkspace(&m_masterCert, &m_accounts, &m_invoices);
+    persist();
+    ensureValidSelection();
+    setEvent(QStringLiteral("demo_loaded"));
+    emit stateChanged();
+    emit selectionChanged();
+}
+
+void Backend::persist() {
+    m_vault.save(m_masterCert, m_accounts, m_invoices);
+}
+
+void Backend::ensureValidSelection() {
+    const QVariantList visible = filteredInvoices();
+    for (const QVariant &v : visible) {
+        if (v.toMap().value("ksefNumber").toString() == m_selectedKsefNumber)
+            return;
+    }
+    m_selectedKsefNumber = visible.isEmpty() ? QString() : visible.first().toMap().value("ksefNumber").toString();
+}
+
+void Backend::setEvent(const QString &code, const QString &arg) {
+    m_lastEventCode = code;
+    m_lastEventArg = arg;
+    emit eventChanged();
+}
+
+QString Backend::writeExportFile(const QString &directory, const QString &filename, const QByteArray &data) {
+    QString targetDir = directory;
+    if (targetDir.isEmpty()) {
+        targetDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if (targetDir.isEmpty())
+            targetDir = QDir::homePath();
+    }
+    QDir().mkpath(targetDir);
+    const QString fullPath = targetDir + QStringLiteral("/") + filename;
+    QSaveFile file(fullPath);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        return {};
+    return fullPath;
+}
+
+const KsefInvoice *Backend::findInvoice(const QString &ksefNumber) const {
+    for (const KsefInvoice &inv : m_invoices) {
+        if (inv.ksefNumber == ksefNumber)
+            return &inv;
+    }
+    return nullptr;
+}
