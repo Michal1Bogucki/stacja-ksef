@@ -1,13 +1,19 @@
-name: Windows 11 Build & Installer
+name: Windows 11 Build & Release (BETA)
 
 on:
   push:
     branches: [main, master]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Pre-Release tag to publish (e.g. v0.1.0-beta.1)"
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -16,41 +22,96 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Qt 6 (MSVC 2022 x64)
+      - name: Install Qt 6 & OpenSSL 3 (MSVC 2022 x64)
         uses: jurplel/install-qt-action@v4
         with:
           version: "6.8.3"
           host: "windows"
           target: "desktop"
           arch: "win64_msvc2022_64"
+          tools: "tools_opensslv3_x64"
 
-      - name: Locate OpenSSL & Inno Setup 6
+      - name: Locate OpenSSL 3 & Inno Setup 6
         shell: pwsh
         run: |
-          $ssl = "C:\Program Files\OpenSSL-Win64"
-          if (-not (Test-Path $ssl)) {
-            choco install openssl -y
+          $sslCandidates = @(
+            (Join-Path (Split-Path (Split-Path $env:QT_ROOT_DIR -Parent) -Parent) "Tools\OpenSSLv3\Win_x64"),
+            "C:\Program Files\OpenSSL-Win64",
+            "C:\OpenSSL-Win64"
+          )
+          $ssl = $sslCandidates | Where-Object { Test-Path (Join-Path $_ "include\openssl\evp.h") } | Select-Object -First 1
+          if (-not $ssl) {
+            throw "OpenSSL 3 development headers not found in: $($sslCandidates -join ', ')"
           }
+          Write-Host "Using OpenSSL 3 from: $ssl"
           "OPENSSL_ROOT_DIR=$ssl" | Out-File -FilePath $env:GITHUB_ENV -Append
 
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y
+            choco install innosetup -y --no-progress
           }
 
       - name: Build, Test, Bundle ZIP & Compile Polish Installer
         shell: pwsh
         run: |
-          $env:PATH = "$env:Qt6_DIR\bin;$env:OPENSSL_ROOT_DIR\bin;${env:ProgramFiles(x86)}\Inno Setup 6;$env:PATH"
-          .\scripts\build-windows.ps1 -QtDir $env:Qt6_DIR -OpenSslRoot $env:OPENSSL_ROOT_DIR
+          $env:PATH = "$env:QT_ROOT_DIR\bin;$env:OPENSSL_ROOT_DIR\bin;${env:ProgramFiles(x86)}\Inno Setup 6;$env:PATH"
+          .\scripts\build-windows.ps1 -QtDir $env:QT_ROOT_DIR -OpenSslRoot $env:OPENSSL_ROOT_DIR
 
       - name: Upload Windows 11 Polish Installer (.exe)
         uses: actions/upload-artifact@v4
         with:
-          name: StacjaKSeF-Windows11-Installer
+          name: StacjaKSeF-Windows11-Installer-BETA
           path: dist/StacjaKSeF-Setup-*.exe
 
       - name: Upload Windows 11 Portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: KSeFStation-Windows11-x64-Portable
+          name: KSeFStation-Windows11-x64-Portable-BETA
           path: dist/KSeFStation-Windows11-x64.zip
+
+      - name: Publish GitHub Pre-Release (BETA)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $env:GITHUB_REF_NAME
+          } else {
+            "${{ inputs.release_tag }}"
+          }
+          $installer = Get-ChildItem "dist\StacjaKSeF-Setup-*.exe" | Select-Object -First 1 -ExpandProperty FullName
+          $zip = (Resolve-Path "dist\KSeFStation-Windows11-x64.zip").Path
+
+          $installerName = Split-Path $installer -Leaf
+          $notesTemplate = @'
+          > **UWAGA — WERSJA BETA (__TAG__)**
+          > To jest wczesna wersja testowa (BETA) aplikacji **Stacja KSeF**. Przed użyciem na środowisku produkcyjnym KSeF zalecamy przetestowanie w wbudowanym trybie **Demo** oraz na środowisku **KSeF Test** (`api-test.ksef.mf.gov.pl`).
+
+          ### Co zawiera to wydanie
+          - **Polski instalator Windows 11 (x64):** `__INSTALLER__` (Menu Start, opcjonalny skrót na pulpicie, deinstalator, natywna ikona)
+          - **Wersja przenośna (Portable ZIP):** `KSeFStation-Windows11-x64.zip` (rozpakuj i uruchom `ksefstation.exe`)
+          - **Język polski (domyślny)** + przełącznik `PL / EN`
+          - **3-krokowy kreator pierwszego uruchomienia (Onboarding)**
+          - **Obsługa wielu wspólnot (Wielo-NIP) bez 2FA** przez API KSeF 2.0 (Certyfikat Główny Typ 1 XAdES-BES oraz szyfrowane tokeny KSeF RSA-OAEP, lokalny sejf `AES-256-GCM`)
+          - **Wspólna skrzynka faktur, podgląd FA(2)/FA(3), XML FA, UPO oraz eksport HTML/XML/UPO**
+
+          ### Współtwórcy / Contributors
+          - **@Michal1Bogucki** — autor i właściciel projektu
+          - **Antigravity (Google DeepMind)** — współtwórca AI (architektura, implementacja C++/Qt Quick, KSeF 2.0, testy i CI/CD)
+          '@
+          $notes = $notesTemplate.Replace("__TAG__", $tag).Replace("__INSTALLER__", $installerName)
+
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+
+          $exists = $true
+          try { gh release view $tag *> $null } catch { $exists = $false }
+          if (-not $exists -or $LASTEXITCODE -ne 0) {
+            gh release create $tag $installer $zip `
+              --title "Stacja KSeF $tag (BETA)" `
+              --notes-file $notesFile `
+              --prerelease
+          } else {
+            gh release upload $tag $installer $zip --clobber
+            gh release edit $tag --title "Stacja KSeF $tag (BETA)" --notes-file $notesFile --prerelease
+          }

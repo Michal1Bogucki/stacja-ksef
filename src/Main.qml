@@ -107,10 +107,27 @@ ApplicationWindow {
 
                     ColumnLayout {
                         spacing: 1
-                        Label {
-                            text: qsTr("KSeF Station")
-                            font.pixelSize: 18
-                            font.bold: true
+                        RowLayout {
+                            spacing: 8
+                            Label {
+                                text: qsTr("KSeF Station")
+                                font.pixelSize: 18
+                                font.bold: true
+                            }
+                            Rectangle {
+                                implicitWidth: betaTag.implicitWidth + 10
+                                implicitHeight: 18
+                                radius: Math.min(4, theme.radius)
+                                color: theme.colors.yellow || "#eab308"
+                                Label {
+                                    id: betaTag
+                                    anchors.centerIn: parent
+                                    text: "BETA"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: "#111111"
+                                }
+                            }
                         }
                         Label {
                             text: qsTr("Multi-NIP Property Management Dashboard")
@@ -1352,6 +1369,15 @@ ApplicationWindow {
                                     text: qsTr("Start clean, set up your Master Certificate Type 1, and add your first property NIP.")
                                 }
                             }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 11
+                            font.bold: true
+                            color: theme.colors.yellow || "#eab308"
+                            text: qsTr("BETA software (v0.1.0-beta.1) — please verify on Demo or KSeF Test before production use.")
                         }
 
                         RowLayout {

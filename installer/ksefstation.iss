@@ -1,8 +1,8 @@
 ; Stacja KSeF (KSeF Station) — Windows 11 Installer (Inno Setup 6)
 ; Primary language: Polish (Polski), secondary: English.
 
-#define MyAppName "Stacja KSeF"
-#define MyAppVersion "0.1.0"
+#define MyAppName "Stacja KSeF (BETA)"
+#define MyAppVersion "0.1.0-beta.1"
 #define MyAppPublisher "Stacja KSeF"
 #define MyAppExeName "ksefstation.exe"
 #define MySourceDir "..\dist\KSeFStation-Windows11-x64"

@@ -1,4 +1,6 @@
-# Stacja KSeF (KSeF Station)
+# Stacja KSeF (KSeF Station) — BETA
+
+> **Uwaga (Wersja BETA `v0.1.0-beta.1`):** Aplikacja znajduje się w fazie BETA. Przed użyciem na danych produkcyjnych przetestuj ją w wbudowanym trybie **Demo** oraz na środowisku **KSeF Test** (`api-test.ksef.mf.gov.pl`).
 
 ![Stacja KSeF](docs/screenshot.png)
 
@@ -53,10 +55,15 @@ Wymagania: Visual Studio 2022 (C++ Desktop), **Qt 6** (`msvc2022_64`), **CMake**
 ```
 
 Skrypt buduje wersję Release, uruchamia testy automatyczne i generuje:
-- **Polski instalator Windows 11:** `dist\StacjaKSeF-Setup-0.1.0-x64.exe` (skrypt [installer/ksefstation.iss](installer/ksefstation.iss), domyślny język: **Polski**, skróty w Menu Start i na pulpicie, deinstalator w *Zainstalowane aplikacje*).
+- **Polski instalator Windows 11 (BETA):** `dist\StacjaKSeF-Setup-0.1.0-beta.1-x64.exe` (skrypt [installer/ksefstation.iss](installer/ksefstation.iss), domyślny język: **Polski**, skróty w Menu Start i na pulpicie, deinstalator w *Zainstalowane aplikacje*).
 - **Paczkę przenośną (Portable ZIP):** `dist\KSeFStation-Windows11-x64.zip`.
 
-Workflow GitHub Actions ([.github/workflows/windows.yml](.github/workflows/windows.yml)) buduje oba artefakty automatycznie na `windows-latest`.
+Workflow GitHub Actions ([.github/workflows/windows.yml](.github/workflows/windows.yml)) buduje oba artefakty automatycznie na `windows-latest` i przy wypchnięciu taga `v*` publikuje **GitHub Pre-Release (BETA)** z gotowym instalatorem do pobrania.
+
+## Współtwórcy (Contributors)
+
+- **[@Michal1Bogucki](https://github.com/Michal1Bogucki)** — twórca i opiekun projektu
+- **Antigravity (Google DeepMind)** — współtwórca AI (badanie API KSeF 2.0, implementacja C++/Qt Quick, szyfrowany sejf, kreator onboardingu, instalator Windows 11 i CI/CD)
 
 ## Budowanie i testy (Linux)
 

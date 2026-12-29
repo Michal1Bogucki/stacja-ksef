@@ -16,12 +16,12 @@ BEGIN
         BLOCK "041504B0"
         BEGIN
             VALUE "CompanyName",      "KSeF Station"
-            VALUE "FileDescription",  "Stacja KSeF - Panel zarzadzania wieloma kontami KSeF 2.0"
+            VALUE "FileDescription",  "Stacja KSeF (BETA) - Panel zarzadzania wieloma kontami KSeF 2.0"
             VALUE "FileVersion",      "0.1.0.0"
             VALUE "InternalName",     "ksefstation"
             VALUE "OriginalFilename", "ksefstation.exe"
-            VALUE "ProductName",      "Stacja KSeF (KSeF Station)"
-            VALUE "ProductVersion",   "0.1.0.0"
+            VALUE "ProductName",      "Stacja KSeF (BETA)"
+            VALUE "ProductVersion",   "0.1.0-beta.1"
         END
     END
     BLOCK "VarFileInfo"
