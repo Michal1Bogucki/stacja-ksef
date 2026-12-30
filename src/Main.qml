@@ -1838,7 +1838,7 @@ ApplicationWindow {
                             font.pixelSize: 11
                             font.bold: true
                             color: theme.colors.yellow || "#eab308"
-                            text: qsTr("BETA software (v0.1.0-beta.8) — please test in Demo mode before production use.")
+                            text: qsTr("BETA software (v0.1.0-beta.9) — please test in Demo mode before production use.")
                         }
 
                         RowLayout {
