@@ -13,33 +13,57 @@
 
 namespace {
 
-void parseGrantedNips(const QByteArray &body, QHash<QString, QString> *foundByNip) {
+bool parseGrantedNips(const QByteArray &body, QHash<QString, QString> *foundByNip) {
     if (!foundByNip)
-        return;
+        return false;
     const QJsonObject root = QJsonDocument::fromJson(body).object();
     const QJsonArray arr = root.contains("permissions") ? root.value("permissions").toArray()
                                                         : root.value("grants").toArray();
     for (const QJsonValue &v : arr) {
         const QJsonObject o = v.toObject();
+        const QString status = o.value("permissionState").toString(o.value("status").toString());
+        if (!status.isEmpty() && status.compare(QStringLiteral("Active"), Qt::CaseInsensitive) != 0)
+            continue;
         const QString permType = o.value("permissionScope").toString(o.value("permissionType").toString());
-        if (!permType.isEmpty() && !permType.contains(QStringLiteral("InvoiceRead"))
-            && !permType.contains(QStringLiteral("InvoiceWrite"))) {
+        if (!permType.isEmpty()
+            && !permType.contains(QStringLiteral("InvoiceRead"), Qt::CaseInsensitive)
+            && !permType.contains(QStringLiteral("InvoiceWrite"), Qt::CaseInsensitive)
+            && !permType.contains(QStringLiteral("CredentialsManage"), Qt::CaseInsensitive)
+            && !permType.contains(QStringLiteral("Owner"), Qt::CaseInsensitive)
+            && !permType.contains(QStringLiteral("SubunitManage"), Qt::CaseInsensitive)) {
             continue;
         }
-        QString nip = o.value("contextIdentifier").toObject().value("value").toString();
+        QString nip;
+        for (const char *field : {"contextIdentifier", "targetIdentifier", "entityIdentifier", "authorIdentifier"}) {
+            const QJsonObject idObj = o.value(QLatin1String(field)).toObject();
+            const QString idType = idObj.value("type").toString();
+            const QString val = idObj.value("value").toString();
+            if (!val.isEmpty() && (idType.isEmpty() || idType.compare(QStringLiteral("Nip"), Qt::CaseInsensitive) == 0)) {
+                const QString candidate = Vault::normalizeNip(val);
+                if (Vault::validateNip(candidate)) {
+                    nip = candidate;
+                    break;
+                }
+            }
+        }
         if (nip.isEmpty())
-            nip = o.value("targetIdentifier").toObject().value("value").toString();
-        if (nip.isEmpty())
-            nip = o.value("authorIdentifier").toObject().value("value").toString();
-        const QString cleanNip = Vault::normalizeNip(nip);
-        if (!Vault::validateNip(cleanNip))
             continue;
         QString desc = o.value("description").toString().trimmed();
         if (desc.isEmpty())
-            desc = QStringLiteral("Podmiot NIP ") + cleanNip;
-        if (!foundByNip->contains(cleanNip))
-            foundByNip->insert(cleanNip, desc);
+            desc = QStringLiteral("Podmiot NIP ") + nip;
+        if (!foundByNip->contains(nip))
+            foundByNip->insert(nip, desc);
     }
+    return root.value("hasMore").toBool(false);
+}
+
+int retryAfterMs(QNetworkReply *reply, int attempt) {
+    const QByteArray hdr = reply->rawHeader("Retry-After").trimmed();
+    bool ok = false;
+    const int secs = hdr.toInt(&ok);
+    if (ok && secs > 0)
+        return std::min(secs, 30) * 1000;
+    return std::min(3000 * (1 << attempt), 24000);
 }
 
 QString extractKsefError(QNetworkReply *reply) {
@@ -320,7 +344,7 @@ void KsefClient::fetchInvoiceXml(const KsefAccount &account, const MasterCertifi
 void KsefClient::ensureAuthenticated(const KsefAccount &account, const MasterCertificate &masterCert,
                                      const QString &decryptedSecret, const QString &decryptedKeyPassphrase,
                                      std::function<void(const QString &)> onToken,
-                                     std::function<void(const QString &)> onError) {
+                                     std::function<void(const QString &)> onError, int retryAttempt) {
     const auto it = m_tokens.constFind(account.id);
     if (it != m_tokens.constEnd() && !it->accessToken.isEmpty()
         && it->expiresAt > QDateTime::currentDateTimeUtc().addSecs(60)) {
@@ -341,9 +365,17 @@ void KsefClient::ensureAuthenticated(const KsefAccount &account, const MasterCer
 
     QNetworkReply *reply = m_network.post(req, QByteArrayLiteral("{}"));
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, account, masterCert, decryptedSecret, decryptedKeyPassphrase, onToken, onError] {
+            [this, reply, account, masterCert, decryptedSecret, decryptedKeyPassphrase, onToken, onError, retryAttempt] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
+            const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (httpStatus == 429 && retryAttempt < 3) {
+                const int waitMs = retryAfterMs(reply, retryAttempt);
+                QTimer::singleShot(waitMs, this, [this, account, masterCert, decryptedSecret, decryptedKeyPassphrase, onToken, onError, retryAttempt] {
+                    ensureAuthenticated(account, masterCert, decryptedSecret, decryptedKeyPassphrase, onToken, onError, retryAttempt + 1);
+                });
+                return;
+            }
             onError(extractKsefError(reply));
             return;
         }
@@ -478,47 +510,81 @@ void KsefClient::pollDiscoveryAuthAndQuery(const QString &environment, const QSt
 }
 
 void KsefClient::queryGrantedNips(const QString &environment, const QString &accessToken) {
+    const QStringList endpoints = {
+        QStringLiteral("/permissions/query/entities/grants"),
+        QStringLiteral("/permissions/query/personal/grants"),
+    };
+    fetchGrantPages(environment, accessToken, endpoints, 0, 0, {}, 0);
+}
+
+void KsefClient::fetchGrantPages(const QString &environment, const QString &accessToken,
+                                 const QStringList &endpoints, int endpointIdx, int pageOffset,
+                                 const QHash<QString, QString> &accumulated, int retryAttempt) {
+    if (endpointIdx >= endpoints.size()) {
+        QVector<KsefAccount> discovered;
+        discovered.reserve(accumulated.size());
+        for (auto it = accumulated.constBegin(); it != accumulated.constEnd(); ++it) {
+            KsefAccount a;
+            a.nip = it.key();
+            a.name = it.value();
+            a.authMode = QStringLiteral("master_cert");
+            a.environment = environment;
+            a.status = QStringLiteral("connected");
+            discovered.push_back(a);
+        }
+        emit authorizedNipsDiscovered(environment, discovered);
+        return;
+    }
+
     const QString base = baseUrlForEnvironment(environment);
-    QNetworkRequest req(QUrl(base + QStringLiteral("/permissions/query/entities/grants?pageSize=100&pageOffset=0")));
+    const QString url = QStringLiteral("%1%2?pageSize=100&pageOffset=%3")
+                            .arg(base, endpoints[endpointIdx])
+                            .arg(pageOffset);
+    QNetworkRequest req{QUrl(url)};
     req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setRawHeader("X-Error-Format", "problem-details");
 
     const QByteArray payload = QJsonDocument(QJsonObject{{"permissionState", "Active"}}).toJson(QJsonDocument::Compact);
     QNetworkReply *reply = m_network.post(req, payload);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, environment, accessToken, base, payload] {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, environment, accessToken, endpoints, endpointIdx, pageOffset, accumulated, retryAttempt]() mutable {
         reply->deleteLater();
-        QHash<QString, QString> foundByNip;
-        if (reply->error() == QNetworkReply::NoError)
-            parseGrantedNips(reply->readAll(), &foundByNip);
-
-        // Also query personal/grants in case permissions were granted directly to a person/PESEL.
-        QNetworkRequest personalReq(QUrl(base + QStringLiteral("/permissions/query/personal/grants?pageSize=100&pageOffset=0")));
-        personalReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
-        personalReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-        personalReq.setRawHeader("X-Error-Format", "problem-details");
-
-        QNetworkReply *pReply = m_network.post(personalReq, payload);
-        connect(pReply, &QNetworkReply::finished, this, [this, pReply, environment, foundByNip]() mutable {
-            pReply->deleteLater();
-            if (pReply->error() == QNetworkReply::NoError) {
-                parseGrantedNips(pReply->readAll(), &foundByNip);
-            } else if (foundByNip.isEmpty()) {
-                emit discoveryFailed(extractKsefError(pReply));
+        if (reply->error() != QNetworkReply::NoError) {
+            const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (httpStatus == 429 && retryAttempt < 3) {
+                const int waitMs = retryAfterMs(reply, retryAttempt);
+                QTimer::singleShot(waitMs, this, [this, environment, accessToken, endpoints, endpointIdx, pageOffset, accumulated, retryAttempt] {
+                    fetchGrantPages(environment, accessToken, endpoints, endpointIdx, pageOffset, accumulated, retryAttempt + 1);
+                });
                 return;
             }
-            QVector<KsefAccount> discovered;
-            for (auto it = foundByNip.begin(); it != foundByNip.end(); ++it) {
-                KsefAccount a;
-                a.nip = it.key();
-                a.name = it.value();
-                a.authMode = QStringLiteral("master_cert");
-                a.environment = environment;
-                a.status = QStringLiteral("connected");
-                discovered.push_back(a);
+            // If this endpoint failed but we have another endpoint or already found NIPs, continue cleanly.
+            if (endpointIdx + 1 < endpoints.size()) {
+                QTimer::singleShot(300, this, [this, environment, accessToken, endpoints, endpointIdx, accumulated] {
+                    fetchGrantPages(environment, accessToken, endpoints, endpointIdx + 1, 0, accumulated, 0);
+                });
+                return;
             }
-            emit authorizedNipsDiscovered(environment, discovered);
-        });
+            if (accumulated.isEmpty()) {
+                emit discoveryFailed(extractKsefError(reply));
+                return;
+            }
+            fetchGrantPages(environment, accessToken, endpoints, endpoints.size(), 0, accumulated, 0);
+            return;
+        }
+
+        QHash<QString, QString> merged = accumulated;
+        const bool hasMore = parseGrantedNips(reply->readAll(), &merged);
+        if (hasMore && pageOffset < 49) {
+            QTimer::singleShot(300, this, [this, environment, accessToken, endpoints, endpointIdx, pageOffset, merged] {
+                fetchGrantPages(environment, accessToken, endpoints, endpointIdx, pageOffset + 1, merged, 0);
+            });
+        } else {
+            QTimer::singleShot(300, this, [this, environment, accessToken, endpoints, endpointIdx, merged] {
+                fetchGrantPages(environment, accessToken, endpoints, endpointIdx + 1, 0, merged, 0);
+            });
+        }
     });
 }
 
@@ -732,7 +798,7 @@ void KsefClient::pollAuthAndRedeem(const KsefAccount &account, const QString &re
     });
 }
 
-void KsefClient::queryInvoices(const KsefAccount &account, const QString &accessToken) {
+void KsefClient::queryInvoices(const KsefAccount &account, const QString &accessToken, int retryAttempt) {
     const QString base = baseUrlForEnvironment(account.environment);
     const QJsonObject dateRange{
         {"dateType", "PermanentStorage"},
@@ -775,7 +841,7 @@ void KsefClient::queryInvoices(const KsefAccount &account, const QString &access
         }
     };
 
-    // Query Subject2 (cost invoices) first, then Subject1 (sales invoices).
+    // Query Subject2 (cost invoices) first, then space Subject1 (sales invoices) by 350ms to respect rate limits.
     QJsonObject costBody{{"subjectType", "Subject2"}, {"dateRange", dateRange}};
     QNetworkRequest req(QUrl(base + QStringLiteral("/invoices/query/metadata?pageSize=250&pageOffset=0")));
     req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
@@ -783,33 +849,44 @@ void KsefClient::queryInvoices(const KsefAccount &account, const QString &access
     req.setRawHeader("X-Error-Format", "problem-details");
 
     QNetworkReply *reply = m_network.post(req, QJsonDocument(costBody).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, account, accessToken, base, dateRange, parseList] {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, account, accessToken, base, dateRange, parseList, retryAttempt] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
+            const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (httpStatus == 429 && retryAttempt < 3) {
+                const int waitMs = retryAfterMs(reply, retryAttempt);
+                QTimer::singleShot(waitMs, this, [this, account, accessToken, retryAttempt] {
+                    queryInvoices(account, accessToken, retryAttempt + 1);
+                });
+                return;
+            }
             emit accountSyncFailed(account.id, extractKsefError(reply));
             return;
         }
         QVector<KsefInvoice> fetched;
         parseList(reply->readAll(), account, QStringLiteral("cost"), &fetched);
 
-        QJsonObject salesBody{{"subjectType", "Subject1"}, {"dateRange", dateRange}};
-        QNetworkRequest sReq(QUrl(base + QStringLiteral("/invoices/query/metadata?pageSize=250&pageOffset=0")));
-        sReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
-        sReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-        sReq.setRawHeader("X-Error-Format", "problem-details");
+        QTimer::singleShot(350, this, [this, account, accessToken, base, dateRange, fetched, parseList]() mutable {
+            QJsonObject salesBody{{"subjectType", "Subject1"}, {"dateRange", dateRange}};
+            QNetworkRequest sReq(QUrl(base + QStringLiteral("/invoices/query/metadata?pageSize=250&pageOffset=0")));
+            sReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+            sReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+            sReq.setRawHeader("X-Error-Format", "problem-details");
 
-        QNetworkReply *sReply = m_network.post(sReq, QJsonDocument(salesBody).toJson(QJsonDocument::Compact));
-        connect(sReply, &QNetworkReply::finished, this, [this, sReply, account, fetched, parseList]() mutable {
-            sReply->deleteLater();
-            if (sReply->error() == QNetworkReply::NoError)
-                parseList(sReply->readAll(), account, QStringLiteral("sales"), &fetched);
-            emit accountSynced(account.id, fetched, QStringLiteral("OK (KSeF 2.0 API)"));
+            QNetworkReply *sReply = m_network.post(sReq, QJsonDocument(salesBody).toJson(QJsonDocument::Compact));
+            connect(sReply, &QNetworkReply::finished, this, [this, sReply, account, fetched, parseList]() mutable {
+                sReply->deleteLater();
+                if (sReply->error() == QNetworkReply::NoError)
+                    parseList(sReply->readAll(), account, QStringLiteral("sales"), &fetched);
+                emit accountSynced(account.id, fetched, QStringLiteral("OK (KSeF 2.0 API)"));
+            });
         });
     });
 }
 
 void KsefClient::downloadInvoiceXmlWithToken(const KsefAccount &account, const QString &accessToken,
-                                             const QString &ksefNumber) {
+                                             const QString &ksefNumber, int retryAttempt) {
     const QString base = baseUrlForEnvironment(account.environment);
     QNetworkRequest req(QUrl(base + QStringLiteral("/invoices/ksef/") + ksefNumber));
     req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
@@ -817,12 +894,19 @@ void KsefClient::downloadInvoiceXmlWithToken(const KsefAccount &account, const Q
     req.setRawHeader("X-Error-Format", "problem-details");
 
     QNetworkReply *reply = m_network.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, account, ksefNumber] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, account, accessToken, ksefNumber, retryAttempt] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
-            // Invalidate cached token on 401 so next retry re-authenticates cleanly.
-            if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 401)
+            const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (httpStatus == 401) {
                 m_tokens.remove(account.id);
+            } else if (httpStatus == 429 && retryAttempt < 3) {
+                const int waitMs = retryAfterMs(reply, retryAttempt);
+                QTimer::singleShot(waitMs, this, [this, account, accessToken, ksefNumber, retryAttempt] {
+                    downloadInvoiceXmlWithToken(account, accessToken, ksefNumber, retryAttempt + 1);
+                });
+                return;
+            }
             emit invoiceXmlFailed(account.id, ksefNumber, extractKsefError(reply));
             return;
         }

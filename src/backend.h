@@ -25,6 +25,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString directionFilter READ directionFilter WRITE setDirectionFilter NOTIFY stateChanged)
     Q_PROPERTY(QString statusFilter READ statusFilter WRITE setStatusFilter NOTIFY stateChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
+    Q_PROPERTY(int syncCompletedCount READ syncCompletedCount NOTIFY syncingChanged)
+    Q_PROPERTY(int syncTotalCount READ syncTotalCount NOTIFY syncingChanged)
     Q_PROPERTY(bool loadingInvoiceXml READ loadingInvoiceXml NOTIFY selectionChanged)
     Q_PROPERTY(int totalAccounts READ totalAccounts NOTIFY stateChanged)
     Q_PROPERTY(int expiringCount READ expiringCount NOTIFY stateChanged)
@@ -68,7 +70,9 @@ public:
     QString statusFilter() const { return m_statusFilter; }
     void setStatusFilter(const QString &status);
 
-    bool syncing() const { return m_pendingSyncs > 0; }
+    bool syncing() const { return m_pendingSyncs > 0 || !m_syncQueue.isEmpty(); }
+    int syncCompletedCount() const { return m_syncCompleted; }
+    int syncTotalCount() const { return m_syncTotal; }
     bool loadingInvoiceXml() const { return m_fetchingXmlKsef == m_selectedKsefNumber && !m_fetchingXmlKsef.isEmpty(); }
     int totalAccounts() const { return static_cast<int>(m_accounts.size()); }
     int expiringCount() const;
@@ -132,6 +136,7 @@ signals:
 private:
     void persist();
     void ensureValidSelection();
+    void startNextQueuedSync();
     void setEvent(const QString &code, const QString &arg = {});
     QString writeExportFile(const QString &directory, const QString &filename, const QByteArray &data);
     const KsefInvoice *findInvoice(const QString &ksefNumber) const;
@@ -150,6 +155,9 @@ private:
     QString m_directionFilter = QStringLiteral("all");
     QString m_statusFilter = QStringLiteral("all");
     int m_pendingSyncs = 0;
+    QStringList m_syncQueue;
+    int m_syncCompleted = 0;
+    int m_syncTotal = 0;
     bool m_onboardingCompleted = false;
     QString m_lastEventCode;
     QString m_lastEventArg;

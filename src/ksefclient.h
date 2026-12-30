@@ -61,7 +61,7 @@ private:
     void ensureAuthenticated(const KsefAccount &account, const MasterCertificate &masterCert,
                              const QString &decryptedSecret, const QString &decryptedKeyPassphrase,
                              std::function<void(const QString &)> onToken,
-                             std::function<void(const QString &)> onError);
+                             std::function<void(const QString &)> onError, int retryAttempt = 0);
     void authenticateWithXades(const KsefAccount &account, const MasterCertificate &masterCert,
                                const QString &decryptedKeyPem, const QString &decryptedKeyPassphrase,
                                const QString &challenge,
@@ -75,12 +75,15 @@ private:
                            const QString &authToken, int attempt,
                            std::function<void(const QString &)> onToken,
                            std::function<void(const QString &)> onError);
-    void queryInvoices(const KsefAccount &account, const QString &accessToken);
+    void queryInvoices(const KsefAccount &account, const QString &accessToken, int retryAttempt = 0);
     void downloadInvoiceXmlWithToken(const KsefAccount &account, const QString &accessToken,
-                                     const QString &ksefNumber);
+                                     const QString &ksefNumber, int retryAttempt = 0);
     void pollDiscoveryAuthAndQuery(const QString &environment, const QString &referenceNumber,
                                    const QString &authToken, int attempt);
     void queryGrantedNips(const QString &environment, const QString &accessToken);
+    void fetchGrantPages(const QString &environment, const QString &accessToken,
+                         const QStringList &endpoints, int endpointIdx, int pageOffset,
+                         const QHash<QString, QString> &accumulated, int retryAttempt = 0);
 
     QNetworkAccessManager m_network;
     QHash<QString, CachedToken> m_tokens;

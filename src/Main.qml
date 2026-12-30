@@ -258,7 +258,11 @@ ApplicationWindow {
                             opacity: syncAllButton.pressed ? 0.85 : 1.0
                         }
                         contentItem: Label {
-                            text: backend.syncing ? qsTr("Syncing...") : qsTr("Sync all")
+                            text: backend.syncing
+                                  ? (backend.syncTotalCount > 1
+                                     ? qsTr("Syncing (%1/%2)...").arg(backend.syncCompletedCount + 1).arg(backend.syncTotalCount)
+                                     : qsTr("Syncing..."))
+                                  : qsTr("Sync all")
                             color: theme.accentForeground
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
@@ -1846,7 +1850,7 @@ ApplicationWindow {
                             font.pixelSize: 11
                             font.bold: true
                             color: theme.colors.yellow || "#eab308"
-                            text: qsTr("BETA software (v0.1.0-beta.7) — please test in Demo mode before production use.")
+                            text: qsTr("BETA software (v0.1.0-beta.8) — please test in Demo mode before production use.")
                         }
 
                         RowLayout {

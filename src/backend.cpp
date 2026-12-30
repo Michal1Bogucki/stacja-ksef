@@ -14,6 +14,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTextDocument>
+#include <QTimer>
 #include <QUrl>
 #include <QUuid>
 
@@ -80,14 +81,30 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
         }
         if (m_pendingSyncs > 0)
             --m_pendingSyncs;
+        if (m_syncTotal > 0)
+            ++m_syncCompleted;
         persist();
         ensureValidSelection();
-        if (m_pendingSyncs == 0)
-            setEvent(QStringLiteral("sync_done"), QString::number(m_accounts.size()));
+        if (!m_syncQueue.isEmpty()) {
+            // Pace consecutive live KSeF accounts to avoid HTTP 429 rate-limit bursts.
+            bool isDemo = false;
+            for (const KsefAccount &a : m_accounts) {
+                if (a.id == accountId) {
+                    isDemo = (a.environment == QStringLiteral("demo"));
+                    break;
+                }
+            }
+            QTimer::singleShot(isDemo ? 0 : 1200, this, &Backend::startNextQueuedSync);
+        } else if (m_pendingSyncs == 0) {
+            const int count = m_syncTotal > 0 ? m_syncTotal : static_cast<int>(m_accounts.size());
+            m_syncTotal = 0;
+            m_syncCompleted = 0;
+            setEvent(QStringLiteral("sync_done"), QString::number(count));
+            fetchSelectedInvoiceXml();
+        }
         emit syncingChanged();
         emit stateChanged();
         emit selectionChanged();
-        fetchSelectedInvoiceXml();
     });
 
     connect(&m_client, &KsefClient::invoiceXmlFetched, this,
@@ -102,7 +119,7 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
                 const QString savedAccountName = inv.accountName;
                 const QString savedAccountNip = inv.accountNip;
                 const QString savedUpoTs = inv.upoTimestamp;
-                const QString savedUpoHash = inv.upoHash;
+                const QString savedUpoHash = inv.upoHash.isEmpty() ? Vault::sha256Hex(rawXml.toUtf8()) : inv.upoHash;
                 const QString savedUpoRef = inv.upoReference;
                 const QString savedUpoXml = inv.upoXml;
                 if (FaParser::parseFaXml(rawXml, &inv)) {
@@ -151,9 +168,17 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
         }
         if (m_pendingSyncs > 0)
             --m_pendingSyncs;
+        if (m_syncTotal > 0)
+            ++m_syncCompleted;
         persist();
         m_lastErrorMessage = accountName + QStringLiteral(": ") + error;
         setEvent(QStringLiteral("sync_error"), error);
+        if (!m_syncQueue.isEmpty()) {
+            QTimer::singleShot(1500, this, &Backend::startNextQueuedSync);
+        } else if (m_pendingSyncs == 0) {
+            m_syncTotal = 0;
+            m_syncCompleted = 0;
+        }
         emit errorChanged();
         emit syncingChanged();
         emit stateChanged();
@@ -702,10 +727,22 @@ void Backend::discoverNipsFromKsef(const QString &environment) {
 }
 
 void Backend::syncAllAccounts() {
-    if (m_accounts.isEmpty())
+    if (m_accounts.isEmpty() || syncing())
         return;
+    m_syncQueue.clear();
     for (const KsefAccount &a : m_accounts)
-        syncAccount(a.id);
+        m_syncQueue.push_back(a.id);
+    m_syncTotal = static_cast<int>(m_syncQueue.size());
+    m_syncCompleted = 0;
+    emit syncingChanged();
+    startNextQueuedSync();
+}
+
+void Backend::startNextQueuedSync() {
+    if (m_syncQueue.isEmpty())
+        return;
+    const QString nextId = m_syncQueue.takeFirst();
+    syncAccount(nextId);
 }
 
 void Backend::syncAccount(const QString &accountId) {
