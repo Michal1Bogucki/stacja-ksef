@@ -65,6 +65,7 @@
   "Expiry date YYYY-MM-DD (default: +2 years)": "Expiry date YYYY-MM-DD (default: +2 years)",
   "Expiry date YYYY-MM-DD (optional)": "Expiry date YYYY-MM-DD (optional)",
   "Explore unified invoices, FA(2) XML, UPO confirmations, and expiry alerts right away.": "Explore unified invoices, FA(2) XML, UPO confirmations, and expiry alerts right away.",
+  "Export": "Export",
   "Export HTML": "Export HTML",
   "Export UPO XML": "Export UPO XML",
   "Export XML": "Export XML",

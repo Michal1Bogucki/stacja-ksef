@@ -1,19 +1,27 @@
 #include "backend.h"
 
 #include <algorithm>
+#include <QAbstractTextDocumentLayout>
 #include <QCoreApplication>
 #include <QDate>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
+#include <QFont>
+#include <QImage>
 #include <QMarginsF>
 #include <QPageLayout>
 #include <QPageSize>
+#include <QPainter>
 #include <QPrintDialog>
 #include <QPrinter>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTextCursor>
 #include <QTextDocument>
+#include <QTextFrame>
+#include <QTextFrameFormat>
+#include <QTextTable>
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
@@ -28,6 +36,117 @@ QString sanitizeFilename(const QString &raw) {
     for (const QChar c : raw)
         out += (c.isLetterOrNumber() || c == '-' || c == '_') ? c : QChar('_');
     return out;
+}
+
+// Renders invoice HTML onto a QPrinter at consistent 96-DPI logical coordinates
+// scaled cleanly to the printer's native DPI, with bottom-right "1 z 2" page numbering.
+void printInvoiceDocument(QPrinter *printer, const QString &html, const QString &language) {
+    if (!printer)
+        return;
+    const bool pl = language.startsWith(QStringLiteral("pl"));
+
+    // Reference 96-DPI paint device guarantees identical layout across Linux/Windows HiDPI & offscreen.
+    QImage refDevice(1, 1, QImage::Format_ARGB32);
+    refDevice.setDotsPerMeterX(qRound(96.0 / 0.0254));
+    refDevice.setDotsPerMeterY(qRound(96.0 / 0.0254));
+
+    QTextDocument doc;
+    doc.documentLayout()->setPaintDevice(&refDevice);
+    doc.setDocumentMargin(0);
+    doc.setHtml(html);
+
+    const QRectF pagePx = printer->pageRect(QPrinter::DevicePixel);
+    const double scaleX = printer->logicalDpiX() / 96.0;
+    const double scaleY = printer->logicalDpiY() / 96.0;
+    const double logicalW = pagePx.width() / scaleX;
+    const double logicalH = pagePx.height() / scaleY;
+    const double footerH = 22.0;
+    const double bodyH = std::max(100.0, logicalH - footerH);
+
+    doc.setPageSize(QSizeF(logicalW, bodyH));
+
+    // Keep compact top-level section tables intact across page boundaries (prevent mid-section splits),
+    // and remove any thin divider immediately preceding a section pushed to the top of a new page.
+    for (int pass = 0; pass < 10; ++pass) {
+        bool adjusted = false;
+        const QList<QTextFrame *> frames = doc.rootFrame()->childFrames();
+        for (int i = 0; i < frames.size(); ++i) {
+            QTextFrame *frame = frames[i];
+            const QRectF r = doc.documentLayout()->frameBoundingRect(frame);
+            const int topPage = static_cast<int>(r.top() / bodyH);
+            const double yOnPage = r.top() - topPage * bodyH;
+            // Remove any thin divider line landing at the very top of page 2+.
+            if (r.height() <= 16.0 && topPage > 0 && yOnPage < 18.0) {
+                QTextCursor c(frame->firstCursorPosition());
+                c.movePosition(QTextCursor::PreviousCharacter);
+                c.setPosition(frame->lastPosition() + 1, QTextCursor::KeepAnchor);
+                c.removeSelectedText();
+                adjusted = true;
+                break;
+            }
+            if (r.height() <= 16.0 || r.height() > bodyH * 0.90)
+                continue;
+            const int botPage = static_cast<int>((r.bottom() - 1.0) / bodyH);
+            if (botPage > topPage) {
+                QTextFrameFormat fmt = frame->frameFormat();
+                if (!(fmt.pageBreakPolicy() & QTextFormat::PageBreak_AlwaysBefore)) {
+                    fmt.setPageBreakPolicy(fmt.pageBreakPolicy() | QTextFormat::PageBreak_AlwaysBefore);
+                    frame->setFrameFormat(fmt);
+                    if (i > 0) {
+                        QTextFrame *prev = frames[i - 1];
+                        const QRectF prevRect = doc.documentLayout()->frameBoundingRect(prev);
+                        if (prevRect.height() <= 16.0) {
+                            QTextCursor c(prev->firstCursorPosition());
+                            c.movePosition(QTextCursor::PreviousCharacter);
+                            c.setPosition(prev->lastPosition() + 1, QTextCursor::KeepAnchor);
+                            c.removeSelectedText();
+                        }
+                    }
+                    adjusted = true;
+                    break;
+                }
+            }
+        }
+        if (!adjusted)
+            break;
+    }
+
+    const int pages = std::max(1, doc.pageCount());
+
+    QPainter painter(printer);
+    if (!painter.isActive())
+        return;
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+
+    QFont footerFont(QStringLiteral("DejaVu Sans"));
+    footerFont.setPixelSize(10);
+
+    for (int page = 0; page < pages; ++page) {
+        if (page > 0)
+            printer->newPage();
+
+        painter.save();
+        painter.scale(scaleX, scaleY);
+
+        painter.save();
+        painter.setClipRect(QRectF(0.0, 0.0, logicalW, bodyH));
+        painter.translate(0.0, -page * bodyH);
+        doc.drawContents(&painter, QRectF(0.0, page * bodyH, logicalW, bodyH));
+        painter.restore();
+
+        // Draw "1 z 2" / "1 of 2" page indicator matching official KSeF PDF footer.
+        painter.setFont(footerFont);
+        painter.setPen(QColor(0x44, 0x44, 0x44));
+        const QString pageText = pl ? QStringLiteral("%1 z %2").arg(page + 1).arg(pages)
+                                    : QStringLiteral("%1 of %2").arg(page + 1).arg(pages);
+        painter.drawText(QRectF(0.0, bodyH + 5.0, logicalW, footerH - 5.0),
+                         Qt::AlignRight | Qt::AlignVCenter, pageText);
+
+        painter.restore();
+    }
+    painter.end();
 }
 
 } // namespace
@@ -86,15 +205,7 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
         persist();
         ensureValidSelection();
         if (!m_syncQueue.isEmpty()) {
-            // Pace consecutive live KSeF accounts to avoid HTTP 429 rate-limit bursts.
-            bool isDemo = false;
-            for (const KsefAccount &a : m_accounts) {
-                if (a.id == accountId) {
-                    isDemo = (a.environment == QStringLiteral("demo"));
-                    break;
-                }
-            }
-            QTimer::singleShot(isDemo ? 0 : 1200, this, &Backend::startNextQueuedSync);
+            scheduleNextQueuedSync();
         } else if (m_pendingSyncs == 0) {
             const int count = m_syncTotal > 0 ? m_syncTotal : static_cast<int>(m_accounts.size());
             m_syncTotal = 0;
@@ -174,7 +285,7 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
         m_lastErrorMessage = accountName + QStringLiteral(": ") + error;
         setEvent(QStringLiteral("sync_error"), error);
         if (!m_syncQueue.isEmpty()) {
-            QTimer::singleShot(1500, this, &Backend::startNextQueuedSync);
+            scheduleNextQueuedSync();
         } else if (m_pendingSyncs == 0) {
             m_syncTotal = 0;
             m_syncCompleted = 0;
@@ -182,6 +293,12 @@ Backend::Backend(const QString &vaultPath, const QString &masterSecret, bool loa
         emit errorChanged();
         emit syncingChanged();
         emit stateChanged();
+    });
+
+    connect(&m_client, &KsefClient::rateLimited, this, [this](int waitMs) {
+        const QDateTime until = QDateTime::currentDateTimeUtc().addMSecs(waitMs);
+        if (!m_rateLimitUntil.isValid() || until > m_rateLimitUntil)
+            m_rateLimitUntil = until;
     });
 
     connect(&m_client, &KsefClient::updateCheckCompleted, this,
@@ -734,15 +851,60 @@ void Backend::syncAllAccounts() {
         m_syncQueue.push_back(a.id);
     m_syncTotal = static_cast<int>(m_syncQueue.size());
     m_syncCompleted = 0;
+    m_syncSchedulePending = false;
     emit syncingChanged();
     startNextQueuedSync();
 }
 
-void Backend::startNextQueuedSync() {
-    if (m_syncQueue.isEmpty())
+void Backend::scheduleNextQueuedSync() {
+    static constexpr int kMaxConcurrentSyncs = 4;
+    static constexpr int kSyncStaggerMs = 150;
+
+    if (m_syncQueue.isEmpty() || m_pendingSyncs >= kMaxConcurrentSyncs || m_syncSchedulePending)
         return;
+
+    int delayMs = kSyncStaggerMs;
+    const QString &nextId = m_syncQueue.first();
+    for (const KsefAccount &a : m_accounts) {
+        if (a.id == nextId) {
+            if (a.environment == QStringLiteral("demo"))
+                delayMs = 0;
+            break;
+        }
+    }
+
+    if (delayMs > 0 && m_rateLimitUntil.isValid()) {
+        const qint64 remaining = QDateTime::currentDateTimeUtc().msecsTo(m_rateLimitUntil);
+        if (remaining > delayMs)
+            delayMs = static_cast<int>(remaining) + 100;
+    }
+
+    m_syncSchedulePending = true;
+    QTimer::singleShot(delayMs, this, [this] {
+        m_syncSchedulePending = false;
+        startNextQueuedSync();
+    });
+}
+
+void Backend::startNextQueuedSync() {
+    static constexpr int kMaxConcurrentSyncs = 4;
+
+    if (m_syncQueue.isEmpty() || m_pendingSyncs >= kMaxConcurrentSyncs)
+        return;
+
+    if (m_rateLimitUntil.isValid()) {
+        const qint64 remaining = QDateTime::currentDateTimeUtc().msecsTo(m_rateLimitUntil);
+        if (remaining > 0) {
+            scheduleNextQueuedSync();
+            return;
+        }
+    }
+
     const QString nextId = m_syncQueue.takeFirst();
     syncAccount(nextId);
+
+    if (!m_syncQueue.isEmpty() && m_pendingSyncs < kMaxConcurrentSyncs)
+        scheduleNextQueuedSync();
 }
 
 void Backend::syncAccount(const QString &accountId) {
@@ -819,11 +981,9 @@ QString Backend::exportInvoicePdf(const QString &ksefNumber, const QString &lang
     printer.setOutputFileName(outPath);
     printer.setPageSize(QPageSize(QPageSize::A4));
     printer.setPageOrientation(QPageLayout::Portrait);
-    printer.setPageMargins(QMarginsF(12, 12, 12, 12), QPageLayout::Millimeter);
+    printer.setPageMargins(QMarginsF(12, 12, 12, 10), QPageLayout::Millimeter);
 
-    QTextDocument doc;
-    doc.setHtml(FaParser::renderInvoicePrintHtml(*inv, language));
-    doc.print(&printer);
+    printInvoiceDocument(&printer, FaParser::renderInvoicePrintHtml(*inv, language), language);
 
     if (!QFileInfo::exists(outPath) || QFileInfo(outPath).size() == 0) {
         m_lastErrorMessage = QStringLiteral("Failed to write PDF file: ") + outPath;
@@ -844,7 +1004,7 @@ bool Backend::printInvoice(const QString &ksefNumber, const QString &language) {
     QPrinter printer(QPrinter::HighResolution);
     printer.setPageSize(QPageSize(QPageSize::A4));
     printer.setPageOrientation(QPageLayout::Portrait);
-    printer.setPageMargins(QMarginsF(12, 12, 12, 12), QPageLayout::Millimeter);
+    printer.setPageMargins(QMarginsF(12, 12, 12, 10), QPageLayout::Millimeter);
     printer.setDocName(inv->invoiceNumber);
 
     QPrintDialog dialog(&printer);
@@ -852,9 +1012,7 @@ bool Backend::printInvoice(const QString &ksefNumber, const QString &language) {
     if (dialog.exec() != QDialog::Accepted)
         return false;
 
-    QTextDocument doc;
-    doc.setHtml(FaParser::renderInvoicePrintHtml(*inv, language));
-    doc.print(&printer);
+    printInvoiceDocument(&printer, FaParser::renderInvoicePrintHtml(*inv, language), language);
     clearError();
     setEvent(QStringLiteral("printed"), inv->invoiceNumber);
     return true;

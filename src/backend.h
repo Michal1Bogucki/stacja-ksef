@@ -137,6 +137,7 @@ private:
     void persist();
     void ensureValidSelection();
     void startNextQueuedSync();
+    void scheduleNextQueuedSync();
     void setEvent(const QString &code, const QString &arg = {});
     QString writeExportFile(const QString &directory, const QString &filename, const QByteArray &data);
     const KsefInvoice *findInvoice(const QString &ksefNumber) const;
@@ -156,6 +157,8 @@ private:
     QString m_statusFilter = QStringLiteral("all");
     int m_pendingSyncs = 0;
     QStringList m_syncQueue;
+    bool m_syncSchedulePending = false;
+    QDateTime m_rateLimitUntil;
     int m_syncCompleted = 0;
     int m_syncTotal = 0;
     bool m_onboardingCompleted = false;

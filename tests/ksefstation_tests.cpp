@@ -226,19 +226,21 @@ private slots:
         QVERIFY(!parsed.upoHash.isEmpty());
 
         const QString plHtml = FaParser::renderInvoiceHtml(invs.first(), "pl");
-        QVERIFY(plHtml.contains("Faktura ustrukturyzowana KSeF"));
-        QVERIFY(plHtml.contains("Do zapłaty brutto"));
+        QVERIFY(plHtml.contains("Krajowy System e-Faktur"));
+        QVERIFY(plHtml.contains("Kwota należności ogółem"));
+        QVERIFY(plHtml.contains("Podsumowanie stawek podatku"));
 
         // Verify <DodatkowyOpis>, <Rozliczenie>, <Podmiot3>, <Platnosc>, and <Stopka> in FA(3) print HTML.
         const QString xmlWithNotes = QStringLiteral(
             "<Faktura><Naglowek><KodFormularza kodSystemowy=\"FA (3)\">FA</KodFormularza></Naglowek>"
             "<Podmiot1><DaneIdentyfikacyjne><NIP>5252344078</NIP><Nazwa>Wodociagi</Nazwa></DaneIdentyfikacyjne>"
-            "<Adres><AdresL1>ul. Kilinskiego 25A</AdresL1></Adres></Podmiot1>"
+            "<Adres><KodKraju>PL</KodKraju><AdresL1>ul. Kilinskiego 25A</AdresL1></Adres></Podmiot1>"
             "<Podmiot2><DaneIdentyfikacyjne><NIP>5261040828</NIP><Nazwa>WM Sloneczna</Nazwa></DaneIdentyfikacyjne>"
-            "<Adres><AdresL1>Jodlownik 27</AdresL1></Adres><NrKlienta>377013</NrKlienta></Podmiot2>"
+            "<Adres><KodKraju>PL</KodKraju><AdresL1>Jodlownik 27</AdresL1></Adres><NrKlienta>377013</NrKlienta><JST>2</JST><GV>2</GV></Podmiot2>"
             "<Podmiot3><DaneIdentyfikacyjne><NIP>5213017228</NIP><Nazwa>Zarzadca Sp.</Nazwa></DaneIdentyfikacyjne>"
             "<Rola>2</Rola></Podmiot3>"
-            "<Fa><KodWaluty>PLN</KodWaluty><P_1>2026-12-24</P_1><P_2>WOD/1/2026</P_2><P_6>2026-12-24</P_6><P_15>1266.09</P_15>"
+            "<Fa><KodWaluty>PLN</KodWaluty><P_1>2026-12-24</P_1><P_2>WOD/1/2026</P_2><P_6>2026-12-24</P_6>"
+            "<P_13_2>1172.30</P_13_2><P_14_2>93.79</P_14_2><P_15>1266.09</P_15>"
             "<RodzajFaktury>VAT</RodzajFaktury>"
             "<DodatkowyOpis><NrWiersza>1</NrWiersza><Klucz>ODCZYT</Klucz>"
             "<Wartosc>Odczyt radiowy 13.29m3</Wartosc></DodatkowyOpis>"
@@ -255,19 +257,24 @@ private slots:
         QCOMPARE(noted.additionalNotes[0].key, QString("ODCZYT"));
         QCOMPARE(noted.additionalNotes[1].key, QString("POSESJA"));
         const QString printHtml = FaParser::renderInvoicePrintHtml(noted, "pl");
+        QVERIFY(printHtml.contains("Krajowy System e-Faktur"));
+        QVERIFY(printHtml.contains("Faktura podstawowa"));
+        QVERIFY(printHtml.contains("Podmiot inny 1"));
+        QVERIFY(printHtml.contains("Podsumowanie stawek podatku"));
+        QVERIFY(printHtml.contains("8% lub 7%"));
         QVERIFY(printHtml.contains("Dodatkowy opis"));
         QVERIFY(printHtml.contains("ODCZYT"));
         QVERIFY(printHtml.contains("Odczyt radiowy 13.29m3"));
         QVERIFY(printHtml.contains("POSESJA"));
-        QVERIFY(printHtml.contains("DO ZAPŁATY"));
-        QVERIFY(printHtml.contains("1974,83 PLN"));
+        QVERIFY(printHtml.contains("Do zapłaty"));
+        QVERIFY(printHtml.contains("1&nbsp;974,83 PLN"));
         QVERIFY(printHtml.contains("Zaleglosc WOD/137155/2026"));
         QVERIFY(printHtml.contains("Odbiorca"));
         QVERIFY(printHtml.contains("377013"));
         QVERIFY(printHtml.contains("Przelew"));
         QVERIFY(printHtml.contains("Santander Bank"));
-        QVERIFY(printHtml.contains("REGON: 890611183"));
-        QVERIFY(printHtml.contains("BDO: 000103722"));
+        QVERIFY(printHtml.contains("890611183"));
+        QVERIFY(printHtml.contains("000103722"));
 
         // Verify KSeF 2.0 KOD I QR URL format and scannable QR image rendering.
         const QString qrUrl = QrCode::buildKsefVerificationUrl(invs.first());

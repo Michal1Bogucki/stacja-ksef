@@ -65,6 +65,7 @@
   "Expiry date YYYY-MM-DD (default: +2 years)": "Udløbsdato ÅÅÅÅ-MM-DD (standard: +2 år)",
   "Expiry date YYYY-MM-DD (optional)": "Udløbsdato ÅÅÅÅ-MM-DD (valgfrit)",
   "Explore unified invoices, FA(2) XML, UPO confirmations, and expiry alerts right away.": "Udforsk samlet fakturaindbakke, FA(2) XML, UPO-kvitteringer og udløbsadvarsler med det samme.",
+  "Export": "Eksportér",
   "Export HTML": "Eksportér HTML",
   "Export UPO XML": "Eksportér UPO XML",
   "Export XML": "Eksportér XML",

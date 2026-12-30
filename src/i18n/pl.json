@@ -73,6 +73,7 @@
   "Expiry date YYYY-MM-DD (default: +2 years)": "Data ważności RRRR-MM-DD (domyślnie +2 lata)",
   "Expiry date YYYY-MM-DD (optional)": "Data ważności RRRR-MM-DD (opcjonalnie)",
   "Explore unified invoices, FA(2) XML, UPO confirmations, and expiry alerts right away.": "Od razu sprawdź wspólną skrzynkę faktur, podgląd XML FA(2), potwierdzenia UPO i alerty wygasania.",
+  "Export": "Eksport",
   "Export HTML": "Eksport HTML",
   "Export UPO XML": "Eksportuj UPO XML",
   "Export XML": "Eksport XML",

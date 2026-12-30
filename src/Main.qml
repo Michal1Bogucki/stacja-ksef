@@ -8,7 +8,7 @@ ApplicationWindow {
     id: win
     width: 1240
     height: 780
-    minimumWidth: 900
+    minimumWidth: 800
     minimumHeight: 560
     visible: true
     title: qsTr("KSeF Station")
@@ -154,15 +154,17 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 62
+                clip: true
                 color: theme.colors.lighter_background || theme.background
 
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 16
                     anchors.rightMargin: 16
-                    spacing: 12
+                    spacing: 10
 
                     ColumnLayout {
+                        Layout.minimumWidth: 0
                         spacing: 1
                         RowLayout {
                             spacing: 8
@@ -193,14 +195,17 @@ ApplicationWindow {
                             }
                         }
                         Label {
+                            Layout.fillWidth: true
                             text: qsTr("KSeF Account Management Dashboard")
                             font.pixelSize: 11
                             opacity: 0.7
+                            elide: Text.ElideRight
                         }
                     }
 
                     // KPI Summary Pills
                     Rectangle {
+                        visible: win.width >= 1180
                         Layout.preferredHeight: 34
                         implicitWidth: kpiRow.implicitWidth + 24
                         radius: Math.min(4, theme.radius)
@@ -231,15 +236,16 @@ ApplicationWindow {
                         }
                     }
 
-                    Item { Layout.fillWidth: true }
+                    Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
                     Label {
-                        visible: win.eventBannerText().length > 0
+                        visible: win.width >= 1040 && win.eventBannerText().length > 0
                         text: win.eventBannerText()
                         font.pixelSize: 12
                         opacity: 0.8
                         elide: Text.ElideMiddle
-                        Layout.maximumWidth: 260
+                        Layout.minimumWidth: 0
+                        Layout.maximumWidth: 220
                     }
 
                     Button {
@@ -361,15 +367,35 @@ ApplicationWindow {
             }
 
             // Main 3-Pane Workspace: Accounts Sidebar | Invoice Inbox | Invoice/XML/UPO Inspector
-            RowLayout {
+            SplitView {
+                id: workspaceSplit
+                objectName: "workspaceSplit"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 0
+                orientation: Qt.Horizontal
+
+                handle: Item {
+                    implicitWidth: 6
+                    implicitHeight: workspaceSplit.height
+
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: (SplitHandle.hovered || SplitHandle.pressed) ? 2 : 1
+                        color: (SplitHandle.hovered || SplitHandle.pressed)
+                               ? theme.accent
+                               : (theme.colors.selection || "#333")
+                    }
+                }
 
                 // Pane 1: Accounts & Master Certificate Sidebar
                 Rectangle {
-                    Layout.preferredWidth: 290
-                    Layout.fillHeight: true
+                    SplitView.preferredWidth: 268
+                    SplitView.minimumWidth: 225
+                    SplitView.maximumWidth: 460
+                    SplitView.fillHeight: true
+                    clip: true
                     color: theme.colors.lighter_background || theme.background
 
                     ColumnLayout {
@@ -446,13 +472,18 @@ ApplicationWindow {
                                 Button {
                                     objectName: "discoverNipsButton"
                                     Layout.fillWidth: true
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    font.pixelSize: 12
                                     Material.roundedScale: theme.radius
                                     text: qsTr("Pull NIPs")
                                     onClicked: discoverNipsDialog.open()
                                 }
                                 Button {
                                     objectName: "addAccountButton"
-                                    Layout.fillWidth: true
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    font.pixelSize: 12
                                     Material.roundedScale: theme.radius
                                     text: qsTr("+ Add")
                                     onClicked: addAccountDialog.open()
@@ -652,20 +683,15 @@ ApplicationWindow {
                             opacity: 0.7
                         }
                     }
-
-                    Rectangle {
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        anchors.right: parent.right
-                        width: 1
-                        color: theme.colors.selection || "#333"
-                    }
                 }
 
                 // Pane 2: Unified Multi-Property Invoice Inbox
                 Item {
-                    Layout.preferredWidth: 410
-                    Layout.fillHeight: true
+                    SplitView.preferredWidth: 360
+                    SplitView.minimumWidth: 280
+                    SplitView.maximumWidth: 640
+                    SplitView.fillHeight: true
+                    clip: true
 
                     ColumnLayout {
                         anchors.fill: parent
@@ -687,6 +713,10 @@ ApplicationWindow {
 
                             ComboBox {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                font.pixelSize: 12
+                                leftPadding: 8
+                                rightPadding: 26
                                 Material.roundedScale: theme.radius
                                 model: [
                                     { label: qsTr("All directions"), value: "all" },
@@ -699,6 +729,10 @@ ApplicationWindow {
 
                             ComboBox {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                font.pixelSize: 12
+                                leftPadding: 8
+                                rightPadding: 26
                                 Material.roundedScale: theme.radius
                                 model: [
                                     { label: qsTr("All statuses"), value: "all" },
@@ -801,20 +835,14 @@ ApplicationWindow {
                             }
                         }
                     }
-
-                    Rectangle {
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        anchors.right: parent.right
-                        width: 1
-                        color: theme.colors.selection || "#333"
-                    }
                 }
 
                 // Pane 3: Invoice Preview / FA XML / UPO Inspector
                 Item {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
+                    SplitView.fillWidth: true
+                    SplitView.minimumWidth: 280
+                    SplitView.fillHeight: true
+                    clip: true
 
                     Label {
                         anchors.centerIn: parent
@@ -836,6 +864,7 @@ ApplicationWindow {
 
                             ColumnLayout {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 spacing: 2
                                 Label {
                                     Layout.fillWidth: true
@@ -884,73 +913,22 @@ ApplicationWindow {
                             }
                         }
 
-                        // Inspector Mode Tabs (Preview / XML / UPO)
+                        // Inspector View Selector & Export Menu
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 8
 
-                            Button {
-                                flat: win.inspectorTab !== 0
-                                highlighted: win.inspectorTab === 0
-                                leftPadding: 14
-                                rightPadding: 14
+                            ComboBox {
+                                id: viewModeCombo
+                                objectName: "viewModeCombo"
+                                Layout.preferredWidth: 150
                                 Material.roundedScale: theme.radius
-                                onClicked: win.inspectorTab = 0
-                                background: Rectangle {
-                                    implicitHeight: 34
-                                    radius: theme.radius
-                                    color: win.inspectorTab === 0 ? theme.accent : "transparent"
-                                }
-                                contentItem: Label {
-                                    text: qsTr("Preview")
-                                    color: win.inspectorTab === 0 ? theme.accentForeground : theme.foreground
-                                    font.bold: win.inspectorTab === 0
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-                            Button {
-                                flat: win.inspectorTab !== 1
-                                highlighted: win.inspectorTab === 1
-                                leftPadding: 14
-                                rightPadding: 14
-                                Material.roundedScale: theme.radius
-                                onClicked: win.inspectorTab = 1
-                                background: Rectangle {
-                                    implicitHeight: 34
-                                    radius: theme.radius
-                                    color: win.inspectorTab === 1 ? theme.accent : "transparent"
-                                }
-                                contentItem: Label {
-                                    text: qsTr("FA XML")
-                                    color: win.inspectorTab === 1 ? theme.accentForeground : theme.foreground
-                                    font.bold: win.inspectorTab === 1
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-                            Button {
-                                flat: win.inspectorTab !== 2
-                                highlighted: win.inspectorTab === 2
-                                leftPadding: 14
-                                rightPadding: 14
-                                Material.roundedScale: theme.radius
-                                onClicked: win.inspectorTab = 2
-                                background: Rectangle {
-                                    implicitHeight: 34
-                                    radius: theme.radius
-                                    color: win.inspectorTab === 2 ? theme.accent : "transparent"
-                                }
-                                contentItem: Label {
-                                    text: qsTr("UPO")
-                                    color: win.inspectorTab === 2 ? theme.accentForeground : theme.foreground
-                                    font.bold: win.inspectorTab === 2
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
+                                model: [qsTr("Preview"), qsTr("FA XML"), qsTr("UPO")]
+                                currentIndex: win.inspectorTab
+                                onActivated: win.inspectorTab = currentIndex
                             }
 
-                            Item { Layout.fillWidth: true }
+                            Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
                             Button {
                                 visible: !(backend.selectedInvoice.rawXml || "").length
@@ -962,30 +940,40 @@ ApplicationWindow {
                             }
 
                             Button {
-                                objectName: "printButton"
-                                flat: true
+                                id: exportMenuButton
+                                objectName: "exportMenuButton"
                                 Material.roundedScale: theme.radius
-                                text: qsTr("Print")
-                                onClicked: backend.printInvoice(backend.selectedInvoice.ksefNumber, translator.language)
-                            }
-                            Button {
-                                objectName: "savePdfButton"
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                text: qsTr("Save PDF")
-                                onClicked: pdfSaveDialog.open()
-                            }
-                            Button {
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                text: qsTr("Export HTML")
-                                onClicked: backend.exportInvoiceHtml(backend.selectedInvoice.ksefNumber, translator.language)
-                            }
-                            Button {
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                text: qsTr("Export XML")
-                                onClicked: backend.exportInvoiceXml(backend.selectedInvoice.ksefNumber)
+                                text: qsTr("Export") + " ▾"
+                                onClicked: exportMenu.open()
+
+                                Menu {
+                                    id: exportMenu
+                                    y: exportMenuButton.height
+
+                                    MenuItem {
+                                        text: qsTr("Print")
+                                        onTriggered: backend.printInvoice(backend.selectedInvoice.ksefNumber, translator.language)
+                                    }
+                                    MenuItem {
+                                        text: qsTr("Save PDF")
+                                        onTriggered: pdfSaveDialog.open()
+                                    }
+                                    MenuSeparator {}
+                                    MenuItem {
+                                        text: qsTr("Export HTML")
+                                        onTriggered: backend.exportInvoiceHtml(backend.selectedInvoice.ksefNumber, translator.language)
+                                    }
+                                    MenuItem {
+                                        text: qsTr("Export XML")
+                                        enabled: (backend.selectedInvoice.rawXml || "").length > 0
+                                        onTriggered: backend.exportInvoiceXml(backend.selectedInvoice.ksefNumber)
+                                    }
+                                    MenuItem {
+                                        text: qsTr("Export UPO XML")
+                                        enabled: (backend.selectedInvoice.upoXml || "").length > 0
+                                        onTriggered: backend.exportUpoXml(backend.selectedInvoice.ksefNumber)
+                                    }
+                                }
                             }
                         }
 

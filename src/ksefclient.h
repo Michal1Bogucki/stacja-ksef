@@ -49,6 +49,7 @@ signals:
     void invoiceXmlFailed(const QString &accountId, const QString &ksefNumber, const QString &error);
     void authorizedNipsDiscovered(const QString &environment, const QVector<KsefAccount> &accounts);
     void discoveryFailed(const QString &error);
+    void rateLimited(int retryAfterMs);
     void updateCheckCompleted(bool updateAvailable, const QString &latestVersion,
                               const QString &downloadUrl, const QString &error);
 
@@ -66,16 +67,19 @@ private:
                                const QString &decryptedKeyPem, const QString &decryptedKeyPassphrase,
                                const QString &challenge,
                                std::function<void(const QString &)> onToken,
-                               std::function<void(const QString &)> onError);
+                               std::function<void(const QString &)> onError, int retryAttempt = 0);
     void authenticateWithToken(const KsefAccount &account, const QString &decryptedToken,
                                const QString &challenge, const QString &timestamp,
                                std::function<void(const QString &)> onToken,
-                               std::function<void(const QString &)> onError);
+                               std::function<void(const QString &)> onError, int retryAttempt = 0);
     void pollAuthAndRedeem(const KsefAccount &account, const QString &referenceNumber,
                            const QString &authToken, int attempt,
                            std::function<void(const QString &)> onToken,
-                           std::function<void(const QString &)> onError);
+                           std::function<void(const QString &)> onError, int retryAttempt = 0);
     void queryInvoices(const KsefAccount &account, const QString &accessToken, int retryAttempt = 0);
+    void querySalesInvoices(const KsefAccount &account, const QString &accessToken,
+                            const QJsonObject &dateRange, const QVector<KsefInvoice> &costInvoices,
+                            int retryAttempt = 0);
     void downloadInvoiceXmlWithToken(const KsefAccount &account, const QString &accessToken,
                                      const QString &ksefNumber, int retryAttempt = 0);
     void pollDiscoveryAuthAndQuery(const QString &environment, const QString &referenceNumber,

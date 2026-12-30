@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRandomGenerator>
 #include <QTimer>
 
 #include "faparser.h"
@@ -58,12 +59,13 @@ bool parseGrantedNips(const QByteArray &body, QHash<QString, QString> *foundByNi
 }
 
 int retryAfterMs(QNetworkReply *reply, int attempt) {
+    const int jitter = static_cast<int>(QRandomGenerator::global()->bounded(150, 450));
     const QByteArray hdr = reply->rawHeader("Retry-After").trimmed();
     bool ok = false;
     const int secs = hdr.toInt(&ok);
     if (ok && secs > 0)
-        return std::min(secs, 30) * 1000;
-    return std::min(3000 * (1 << attempt), 24000);
+        return std::min(secs, 60) * 1000 + jitter;
+    return std::min(2000 * (1 << attempt), 24000) + jitter;
 }
 
 QString extractKsefError(QNetworkReply *reply) {
@@ -287,8 +289,8 @@ void KsefClient::buildDemoWorkspace(MasterCertificate *cert, QVector<KsefAccount
 void KsefClient::syncAccount(const KsefAccount &account, const MasterCertificate &masterCert,
                              const QString &decryptedSecret, const QString &decryptedKeyPassphrase) {
     if (account.environment == QStringLiteral("demo")) {
-        // Simulates automatic background authentication & incremental sync without 2FA.
-        QTimer::singleShot(180, this, [this, account] {
+        // Simulates automatic background authentication & incremental sync.
+        QTimer::singleShot(80, this, [this, account] {
             MasterCertificate dummyCert;
             QVector<KsefAccount> demoAccs;
             QVector<KsefInvoice> allDemoInvoices;
@@ -369,8 +371,9 @@ void KsefClient::ensureAuthenticated(const KsefAccount &account, const MasterCer
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (httpStatus == 429 && retryAttempt < 3) {
+            if (httpStatus == 429 && retryAttempt < 4) {
                 const int waitMs = retryAfterMs(reply, retryAttempt);
+                emit rateLimited(waitMs);
                 QTimer::singleShot(waitMs, this, [this, account, masterCert, decryptedSecret, decryptedKeyPassphrase, onToken, onError, retryAttempt] {
                     ensureAuthenticated(account, masterCert, decryptedSecret, decryptedKeyPassphrase, onToken, onError, retryAttempt + 1);
                 });
@@ -552,8 +555,9 @@ void KsefClient::fetchGrantPages(const QString &environment, const QString &acce
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (httpStatus == 429 && retryAttempt < 3) {
+            if (httpStatus == 429 && retryAttempt < 4) {
                 const int waitMs = retryAfterMs(reply, retryAttempt);
+                emit rateLimited(waitMs);
                 QTimer::singleShot(waitMs, this, [this, environment, accessToken, endpoints, endpointIdx, pageOffset, accumulated, retryAttempt] {
                     fetchGrantPages(environment, accessToken, endpoints, endpointIdx, pageOffset, accumulated, retryAttempt + 1);
                 });
@@ -561,7 +565,7 @@ void KsefClient::fetchGrantPages(const QString &environment, const QString &acce
             }
             // If this endpoint failed but we have another endpoint or already found NIPs, continue cleanly.
             if (endpointIdx + 1 < endpoints.size()) {
-                QTimer::singleShot(300, this, [this, environment, accessToken, endpoints, endpointIdx, accumulated] {
+                QTimer::singleShot(150, this, [this, environment, accessToken, endpoints, endpointIdx, accumulated] {
                     fetchGrantPages(environment, accessToken, endpoints, endpointIdx + 1, 0, accumulated, 0);
                 });
                 return;
@@ -577,11 +581,11 @@ void KsefClient::fetchGrantPages(const QString &environment, const QString &acce
         QHash<QString, QString> merged = accumulated;
         const bool hasMore = parseGrantedNips(reply->readAll(), &merged);
         if (hasMore && pageOffset < 49) {
-            QTimer::singleShot(300, this, [this, environment, accessToken, endpoints, endpointIdx, pageOffset, merged] {
+            QTimer::singleShot(150, this, [this, environment, accessToken, endpoints, endpointIdx, pageOffset, merged] {
                 fetchGrantPages(environment, accessToken, endpoints, endpointIdx, pageOffset + 1, merged, 0);
             });
         } else {
-            QTimer::singleShot(300, this, [this, environment, accessToken, endpoints, endpointIdx, merged] {
+            QTimer::singleShot(150, this, [this, environment, accessToken, endpoints, endpointIdx, merged] {
                 fetchGrantPages(environment, accessToken, endpoints, endpointIdx + 1, 0, merged, 0);
             });
         }
@@ -628,7 +632,7 @@ void KsefClient::authenticateWithXades(const KsefAccount &account, const MasterC
                                        const QString &decryptedKeyPem, const QString &decryptedKeyPassphrase,
                                        const QString &challenge,
                                        std::function<void(const QString &)> onToken,
-                                       std::function<void(const QString &)> onError) {
+                                       std::function<void(const QString &)> onError, int retryAttempt) {
     if (!masterCert.configured || masterCert.certPem.isEmpty() || decryptedKeyPem.isEmpty()) {
         onError(QStringLiteral("Master Certificate Type 1 is not configured"));
         return;
@@ -649,9 +653,20 @@ void KsefClient::authenticateWithXades(const KsefAccount &account, const MasterC
     req.setRawHeader("X-Error-Format", "problem-details");
 
     QNetworkReply *reply = m_network.post(req, signedXml);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, account, onToken, onError] {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, account, masterCert, decryptedKeyPem, decryptedKeyPassphrase, challenge, onToken, onError, retryAttempt] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
+            const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (httpStatus == 429 && retryAttempt < 4) {
+                const int waitMs = retryAfterMs(reply, retryAttempt);
+                emit rateLimited(waitMs);
+                QTimer::singleShot(waitMs, this, [this, account, masterCert, decryptedKeyPem, decryptedKeyPassphrase, onToken, onError, retryAttempt] {
+                    // Request a fresh challenge in case the previous one expired during backoff.
+                    ensureAuthenticated(account, masterCert, decryptedKeyPem, decryptedKeyPassphrase, onToken, onError, retryAttempt + 1);
+                });
+                return;
+            }
             onError(extractKsefError(reply));
             return;
         }
@@ -669,7 +684,7 @@ void KsefClient::authenticateWithXades(const KsefAccount &account, const MasterC
 void KsefClient::authenticateWithToken(const KsefAccount &account, const QString &decryptedToken,
                                        const QString &challenge, const QString &timestamp,
                                        std::function<void(const QString &)> onToken,
-                                       std::function<void(const QString &)> onError) {
+                                       std::function<void(const QString &)> onError, int retryAttempt) {
     if (decryptedToken.isEmpty()) {
         onError(QStringLiteral("KSeF token is missing for this account"));
         return;
@@ -680,9 +695,18 @@ void KsefClient::authenticateWithToken(const KsefAccount &account, const QString
     keyReq.setRawHeader("X-Error-Format", "problem-details");
     QNetworkReply *keyReply = m_network.get(keyReq);
     connect(keyReply, &QNetworkReply::finished, this,
-            [this, keyReply, account, decryptedToken, challenge, timestamp, base, onToken, onError] {
+            [this, keyReply, account, decryptedToken, challenge, timestamp, base, onToken, onError, retryAttempt] {
         keyReply->deleteLater();
         if (keyReply->error() != QNetworkReply::NoError) {
+            const int httpStatus = keyReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (httpStatus == 429 && retryAttempt < 4) {
+                const int waitMs = retryAfterMs(keyReply, retryAttempt);
+                emit rateLimited(waitMs);
+                QTimer::singleShot(waitMs, this, [this, account, decryptedToken, challenge, timestamp, onToken, onError, retryAttempt] {
+                    authenticateWithToken(account, decryptedToken, challenge, timestamp, onToken, onError, retryAttempt + 1);
+                });
+                return;
+            }
             onError(extractKsefError(keyReply));
             return;
         }
@@ -719,9 +743,19 @@ void KsefClient::authenticateWithToken(const KsefAccount &account, const QString
         req.setRawHeader("X-Error-Format", "problem-details");
 
         QNetworkReply *reply = m_network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-        connect(reply, &QNetworkReply::finished, this, [this, reply, account, onToken, onError] {
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, account, decryptedToken, onToken, onError, retryAttempt] {
             reply->deleteLater();
             if (reply->error() != QNetworkReply::NoError) {
+                const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if (httpStatus == 429 && retryAttempt < 4) {
+                    const int waitMs = retryAfterMs(reply, retryAttempt);
+                    emit rateLimited(waitMs);
+                    QTimer::singleShot(waitMs, this, [this, account, decryptedToken, onToken, onError, retryAttempt] {
+                        ensureAuthenticated(account, MasterCertificate{}, decryptedToken, {}, onToken, onError, retryAttempt + 1);
+                    });
+                    return;
+                }
                 onError(extractKsefError(reply));
                 return;
             }
@@ -740,8 +774,8 @@ void KsefClient::authenticateWithToken(const KsefAccount &account, const QString
 void KsefClient::pollAuthAndRedeem(const KsefAccount &account, const QString &referenceNumber,
                                    const QString &authToken, int attempt,
                                    std::function<void(const QString &)> onToken,
-                                   std::function<void(const QString &)> onError) {
-    if (attempt > 10) {
+                                   std::function<void(const QString &)> onError, int retryAttempt) {
+    if (attempt > 20) {
         onError(QStringLiteral("Authentication timed out"));
         return;
     }
@@ -752,17 +786,26 @@ void KsefClient::pollAuthAndRedeem(const KsefAccount &account, const QString &re
 
     QNetworkReply *reply = m_network.get(req);
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, account, referenceNumber, authToken, attempt, base, onToken, onError] {
+            [this, reply, account, referenceNumber, authToken, attempt, base, onToken, onError, retryAttempt] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
+            const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (httpStatus == 429 && retryAttempt < 4) {
+                const int waitMs = retryAfterMs(reply, retryAttempt);
+                emit rateLimited(waitMs);
+                QTimer::singleShot(waitMs, this, [this, account, referenceNumber, authToken, attempt, onToken, onError, retryAttempt] {
+                    pollAuthAndRedeem(account, referenceNumber, authToken, attempt, onToken, onError, retryAttempt + 1);
+                });
+                return;
+            }
             onError(extractKsefError(reply));
             return;
         }
         const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
         const int code = obj.value("status").toObject().value("code").toInt();
         if (code == 100) {
-            QTimer::singleShot(500, this, [this, account, referenceNumber, authToken, attempt, onToken, onError] {
-                pollAuthAndRedeem(account, referenceNumber, authToken, attempt + 1, onToken, onError);
+            QTimer::singleShot(250, this, [this, account, referenceNumber, authToken, attempt, onToken, onError] {
+                pollAuthAndRedeem(account, referenceNumber, authToken, attempt + 1, onToken, onError, 0);
             });
             return;
         }
@@ -776,9 +819,19 @@ void KsefClient::pollAuthAndRedeem(const KsefAccount &account, const QString &re
         redeemReq.setRawHeader("Authorization", ("Bearer " + authToken).toUtf8());
         redeemReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         QNetworkReply *redeemReply = m_network.post(redeemReq, QByteArrayLiteral("{}"));
-        connect(redeemReply, &QNetworkReply::finished, this, [this, redeemReply, account, onToken, onError] {
+        connect(redeemReply, &QNetworkReply::finished, this,
+                [this, redeemReply, account, referenceNumber, authToken, attempt, onToken, onError, retryAttempt] {
             redeemReply->deleteLater();
             if (redeemReply->error() != QNetworkReply::NoError) {
+                const int httpStatus = redeemReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if (httpStatus == 429 && retryAttempt < 4) {
+                    const int waitMs = retryAfterMs(redeemReply, retryAttempt);
+                    emit rateLimited(waitMs);
+                    QTimer::singleShot(waitMs, this, [this, account, referenceNumber, authToken, attempt, onToken, onError, retryAttempt] {
+                        pollAuthAndRedeem(account, referenceNumber, authToken, attempt, onToken, onError, retryAttempt + 1);
+                    });
+                    return;
+                }
                 onError(extractKsefError(redeemReply));
                 return;
             }
@@ -841,7 +894,7 @@ void KsefClient::queryInvoices(const KsefAccount &account, const QString &access
         }
     };
 
-    // Query Subject2 (cost invoices) first, then space Subject1 (sales invoices) by 350ms to respect rate limits.
+    // Query Subject2 (cost invoices) first, then Subject1 (sales invoices) after a short 100ms gap.
     QJsonObject costBody{{"subjectType", "Subject2"}, {"dateRange", dateRange}};
     QNetworkRequest req(QUrl(base + QStringLiteral("/invoices/query/metadata?pageSize=250&pageOffset=0")));
     req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
@@ -850,12 +903,13 @@ void KsefClient::queryInvoices(const KsefAccount &account, const QString &access
 
     QNetworkReply *reply = m_network.post(req, QJsonDocument(costBody).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, account, accessToken, base, dateRange, parseList, retryAttempt] {
+            [this, reply, account, accessToken, dateRange, parseList, retryAttempt] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (httpStatus == 429 && retryAttempt < 3) {
+            if (httpStatus == 429 && retryAttempt < 4) {
                 const int waitMs = retryAfterMs(reply, retryAttempt);
+                emit rateLimited(waitMs);
                 QTimer::singleShot(waitMs, this, [this, account, accessToken, retryAttempt] {
                     queryInvoices(account, accessToken, retryAttempt + 1);
                 });
@@ -867,21 +921,68 @@ void KsefClient::queryInvoices(const KsefAccount &account, const QString &access
         QVector<KsefInvoice> fetched;
         parseList(reply->readAll(), account, QStringLiteral("cost"), &fetched);
 
-        QTimer::singleShot(350, this, [this, account, accessToken, base, dateRange, fetched, parseList]() mutable {
-            QJsonObject salesBody{{"subjectType", "Subject1"}, {"dateRange", dateRange}};
-            QNetworkRequest sReq(QUrl(base + QStringLiteral("/invoices/query/metadata?pageSize=250&pageOffset=0")));
-            sReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
-            sReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-            sReq.setRawHeader("X-Error-Format", "problem-details");
-
-            QNetworkReply *sReply = m_network.post(sReq, QJsonDocument(salesBody).toJson(QJsonDocument::Compact));
-            connect(sReply, &QNetworkReply::finished, this, [this, sReply, account, fetched, parseList]() mutable {
-                sReply->deleteLater();
-                if (sReply->error() == QNetworkReply::NoError)
-                    parseList(sReply->readAll(), account, QStringLiteral("sales"), &fetched);
-                emit accountSynced(account.id, fetched, QStringLiteral("OK (KSeF 2.0 API)"));
-            });
+        QTimer::singleShot(100, this, [this, account, accessToken, dateRange, fetched] {
+            querySalesInvoices(account, accessToken, dateRange, fetched, 0);
         });
+    });
+}
+
+void KsefClient::querySalesInvoices(const KsefAccount &account, const QString &accessToken,
+                                    const QJsonObject &dateRange, const QVector<KsefInvoice> &costInvoices,
+                                    int retryAttempt) {
+    const QString base = baseUrlForEnvironment(account.environment);
+    QJsonObject salesBody{{"subjectType", "Subject1"}, {"dateRange", dateRange}};
+    QNetworkRequest sReq(QUrl(base + QStringLiteral("/invoices/query/metadata?pageSize=250&pageOffset=0")));
+    sReq.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
+    sReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    sReq.setRawHeader("X-Error-Format", "problem-details");
+
+    QNetworkReply *sReply = m_network.post(sReq, QJsonDocument(salesBody).toJson(QJsonDocument::Compact));
+    connect(sReply, &QNetworkReply::finished, this,
+            [this, sReply, account, accessToken, dateRange, costInvoices, retryAttempt] {
+        sReply->deleteLater();
+        if (sReply->error() != QNetworkReply::NoError) {
+            const int httpStatus = sReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (httpStatus == 429 && retryAttempt < 4) {
+                const int waitMs = retryAfterMs(sReply, retryAttempt);
+                emit rateLimited(waitMs);
+                QTimer::singleShot(waitMs, this, [this, account, accessToken, dateRange, costInvoices, retryAttempt] {
+                    querySalesInvoices(account, accessToken, dateRange, costInvoices, retryAttempt + 1);
+                });
+                return;
+            }
+            emit accountSynced(account.id, costInvoices, QStringLiteral("OK (KSeF 2.0 API)"));
+            return;
+        }
+        QVector<KsefInvoice> fetched = costInvoices;
+        const QJsonArray list = QJsonDocument::fromJson(sReply->readAll()).object().value("invoices").toArray();
+        for (const QJsonValue &v : list) {
+            const QJsonObject o = v.toObject();
+            KsefInvoice inv;
+            inv.ksefNumber = o.value("ksefNumber").toString();
+            inv.accountId = account.id;
+            inv.accountName = account.name;
+            inv.accountNip = account.nip;
+            inv.invoiceNumber = o.value("invoiceNumber").toString();
+            inv.issueDate = o.value("issueDate").toString().left(10);
+            const QJsonObject seller = o.value("seller").toObject();
+            const QJsonObject buyer = o.value("buyer").toObject();
+            inv.sellerName = seller.value("name").toString();
+            inv.sellerNip = seller.value("nip").toString(seller.value("identifier").toObject().value("value").toString());
+            inv.buyerName = buyer.value("name").toString();
+            inv.buyerNip = buyer.value("nip").toString(buyer.value("identifier").toObject().value("value").toString());
+            inv.netAmount = o.value("netAmount").toDouble();
+            inv.vatAmount = o.value("vatAmount").toDouble();
+            inv.grossAmount = o.value("grossAmount").toDouble();
+            inv.currency = o.value("currency").toString("PLN");
+            inv.upoTimestamp = o.value("invoicingDate").toString(o.value("permanentStorageDate").toString());
+            inv.upoHash = o.value("invoiceHash").toString();
+            inv.direction = QStringLiteral("sales");
+            inv.status = QStringLiteral("new");
+            if (!inv.ksefNumber.isEmpty())
+                fetched.push_back(inv);
+        }
+        emit accountSynced(account.id, fetched, QStringLiteral("OK (KSeF 2.0 API)"));
     });
 }
 
@@ -900,8 +1001,9 @@ void KsefClient::downloadInvoiceXmlWithToken(const KsefAccount &account, const Q
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             if (httpStatus == 401) {
                 m_tokens.remove(account.id);
-            } else if (httpStatus == 429 && retryAttempt < 3) {
+            } else if (httpStatus == 429 && retryAttempt < 4) {
                 const int waitMs = retryAfterMs(reply, retryAttempt);
+                emit rateLimited(waitMs);
                 QTimer::singleShot(waitMs, this, [this, account, accessToken, ksefNumber, retryAttempt] {
                     downloadInvoiceXmlWithToken(account, accessToken, ksefNumber, retryAttempt + 1);
                 });
