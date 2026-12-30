@@ -4,17 +4,17 @@
 
 ![Stacja KSeF](docs/screenshot.png)
 
-Natywna aplikacja desktopowa (C++ / Qt Quick) dla zarządców nieruchomości obsługujących wiele wspólnot mieszkaniowych i podmiotów (Wielo-NIP) w polskim **Krajowym Systemie e-Faktur (KSeF 2.0)** — bez każdorazowego logowania i 2FA.
+Natywna aplikacja desktopowa (C++ / Qt Quick) do scentralizowanego zarządzania kontami w polskim **Krajowym Systemie e-Faktur (KSeF 2.0)** — stworzona dla zarządców nieruchomości i firm obsługujących wiele podmiotów (wspólnot mieszkaniowych, spółek, klientów) z jednego panelu.
 
-## Jak aplikacja eliminuje 2FA w KSeF 2.0?
+## Scentralizowane zarządzanie wieloma kontami KSeF 2.0
 
-Zamiast ręcznego logowania przez Profil Zaufany / mObywatel do każdego NIP-u z osobna, **Stacja KSeF** korzysta z oficjalnego API **KSeF 2.0 (`api/v2`)** w dwóch trybach:
+**Stacja KSeF** łączy się z oficjalnym API **KSeF 2.0 (`/v2`)**, pozwalając obsługiwać dziesiątki podmiotów z jednej aplikacji w dwóch trybach uwierzytelniania:
 
-1. **Certyfikat główny KSeF (Typ 1 — „Jeden certyfikat, wiele NIP-ów”)** *(zalecany)*:
-   - Każda wspólnota jednorazowo nadaje uprawnienia na NIP zarządcy (w KSeF lub przez formularz `ZAW-FA`).
-   - Zarządca wgrywa jeden certyfikat KSeF typu 1 (ważny do 2 lat, szyfrowany lokalnie w `AES-256-GCM`), a aplikacja automatycznie podpisuje żądania `AuthTokenRequest` (XAdES-BES) w kontekście kolejnych NIP-ów.
+1. **Certyfikat główny KSeF (Typ 1 — „Jeden certyfikat, wiele kont”)** *(zalecany)*:
+   - Każda wspólnota lub klient jednorazowo nadaje uprawnienia na NIP zarządcy (w KSeF lub przez formularz `ZAW-FA`).
+   - Zarządca wgrywa jeden certyfikat KSeF typu 1 (ważny do 2 lat, szyfrowany lokalnie przez Windows DPAPI / `AES-256-GCM`), a aplikacja automatycznie pobiera uprawnione podmioty i synchronizuje ich faktury.
 2. **Token KSeF dla pojedynczego podmiotu** *(opcja zapasowa)*:
-   - Szyfrowany lokalnie (`AES-256-GCM`) i przesyłany przez `/api/v2/auth/ksef-token` (RSA-OAEP SHA-256) z automatycznymi alertami wygasania.
+   - Szyfrowany lokalnie (Windows DPAPI / `AES-256-GCM`) i przesyłany przez `/v2/auth/ksef-token` (RSA-OAEP SHA-256) z automatycznymi alertami wygasania.
 
 Szczegółowa analiza techniczna znajduje się w [docs/KSEF_AUTH_RESEARCH.md](docs/KSEF_AUTH_RESEARCH.md).
 
@@ -32,7 +32,7 @@ Szczegółowa analiza techniczna znajduje się w [docs/KSEF_AUTH_RESEARCH.md](do
 
 | Klawisz | Działanie |
 |---|---|
-| `Spacja` | Synchronizuj wszystkie konta KSeF bez 2FA |
+| `Spacja` | Synchronizuj wszystkie konta KSeF |
 | `N` | Dodaj zarządzany podmiot (NIP) |
 | `C` | Konfiguruj główny certyfikat KSeF (Typ 1) |
 | `O` | Otwórz kreator pierwszego uruchomienia |

@@ -60,7 +60,7 @@ ApplicationWindow {
     function eventBannerText() {
         const code = backend.lastEventCode
         if (code === "sync_done")
-            return qsTr("Synced %1 accounts without 2FA").arg(backend.lastEventArg)
+            return qsTr("Synced %1 accounts").arg(backend.lastEventArg)
         if (code === "sync_error")
             return qsTr("Sync error: %1").arg(backend.lastEventArg)
         if (code === "account_added")
@@ -193,7 +193,7 @@ ApplicationWindow {
                             }
                         }
                         Label {
-                            text: qsTr("Multi-NIP Property Management Dashboard")
+                            text: qsTr("KSeF Account Management Dashboard")
                             font.pixelSize: 11
                             opacity: 0.7
                         }
